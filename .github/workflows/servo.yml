@@ -28,6 +28,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Primero Servo: es lo que se valida aquí. El prototipo Tauri va al final.
       - name: Compilar Servo con ANGLE (pruebas y navegador)
+        env:
+          # mozangle genera bindings con bindgen (libclang). El STL de MSVC 14.52 (VS 2026)
+          # exige Clang >= 22 y el runner trae clang 20: esta definición de MSVC lo permite.
+          BINDGEN_EXTRA_CLANG_ARGS: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
         run: |
           cargo test -p nexus-engine-servo -p nexus-desktop-servo --features nexus-engine-servo/angle,nexus-desktop-servo/angle --no-run
           cargo build -p nexus-desktop-servo --features angle
@@ -50,6 +54,8 @@ jobs:
             $dlls | Copy-Item -Destination $dir -Force
           }
       - name: Pruebas de Servo (motor + navegador, sin ventana)
+        env:
+          BINDGEN_EXTRA_CLANG_ARGS: -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
         run: cargo test -p nexus-engine-servo -p nexus-desktop-servo --features nexus-engine-servo/angle,nexus-desktop-servo/angle --no-fail-fast -- --nocapture
       - name: Ejecutar navegador con ventana (captura)
         if: always()

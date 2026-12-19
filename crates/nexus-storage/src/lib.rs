@@ -138,7 +138,12 @@ impl History {
              LIMIT ?4",
         )?;
         let rows = stmt.query_map(
-            params![q, MARK_START.to_string(), MARK_END.to_string(), limit as i64],
+            params![
+                q,
+                MARK_START.to_string(),
+                MARK_END.to_string(),
+                limit as i64
+            ],
             Self::row,
         )?;
         rows.collect()
@@ -182,7 +187,8 @@ mod tests {
             "A language empowering everyone to build reliable and efficient software.",
         )
         .unwrap();
-        h.record_visit("https://es.wikipedia.org/wiki/Puerto_Rico").unwrap();
+        h.record_visit("https://es.wikipedia.org/wiki/Puerto_Rico")
+            .unwrap();
         h.update_content(
             "https://es.wikipedia.org/wiki/Puerto_Rico",
             "Puerto Rico - Wikipedia",

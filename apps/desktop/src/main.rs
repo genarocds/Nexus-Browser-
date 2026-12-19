@@ -72,7 +72,9 @@ fn layout(app: &AppHandle) -> tauri::Result<()> {
         return Ok(());
     };
     let open = app.state::<AppState>().panel_open.load(Ordering::Relaxed);
-    let s = window.inner_size()?.to_logical::<f64>(window.scale_factor()?);
+    let s = window
+        .inner_size()?
+        .to_logical::<f64>(window.scale_factor()?);
     let top = if open { PANEL_HEIGHT } else { BAR_HEIGHT }.min(s.height);
     toolbar.set_size(LogicalSize::new(s.width, top))?;
     content.set_position(LogicalPosition::new(0.0, top))?;
@@ -83,14 +85,18 @@ fn layout(app: &AppHandle) -> tauri::Result<()> {
 #[tauri::command]
 fn navigate(app: AppHandle, input: String) -> Result<String, String> {
     let url = normalize(&input);
-    let content = app.get_webview("content").ok_or("sin webview de contenido")?;
+    let content = app
+        .get_webview("content")
+        .ok_or("sin webview de contenido")?;
     content.navigate(url.clone()).map_err(|e| e.to_string())?;
     Ok(url.to_string())
 }
 
 #[tauri::command]
 fn history(app: AppHandle, action: String) -> Result<(), String> {
-    let content = app.get_webview("content").ok_or("sin webview de contenido")?;
+    let content = app
+        .get_webview("content")
+        .ok_or("sin webview de contenido")?;
     let js = match action.as_str() {
         "back" => "history.back()",
         "forward" => "history.forward()",
@@ -136,7 +142,8 @@ fn index_page(
     }
     let title: String = title.chars().take(300).collect();
     let h = state.history.lock().map_err(|e| e.to_string())?;
-    h.update_content(url.as_str(), &title, &text).map_err(|e| e.to_string())
+    h.update_content(url.as_str(), &title, &text)
+        .map_err(|e| e.to_string())
 }
 
 fn main() {
@@ -162,7 +169,9 @@ fn main() {
                 .inner_size(1200.0, 800.0)
                 .min_inner_size(500.0, 300.0)
                 .build()?;
-            let size = window.inner_size()?.to_logical::<f64>(window.scale_factor()?);
+            let size = window
+                .inner_size()?
+                .to_logical::<f64>(window.scale_factor()?);
 
             window.add_child(
                 WebviewBuilder::new("toolbar", WebviewUrl::App("index.html".into())),
@@ -204,9 +213,16 @@ mod tests {
     use super::normalize;
     #[test]
     fn urls_y_busquedas() {
-        assert_eq!(normalize("https://rust-lang.org").as_str(), "https://rust-lang.org/");
+        assert_eq!(
+            normalize("https://rust-lang.org").as_str(),
+            "https://rust-lang.org/"
+        );
         assert_eq!(normalize("github.com").as_str(), "https://github.com/");
-        assert!(normalize("hola mundo").as_str().starts_with("https://duckduckgo.com/?q=hola+mundo"));
-        assert!(normalize("javascript:alert(1)").as_str().starts_with("https://duckduckgo.com/?q="));
+        assert!(normalize("hola mundo")
+            .as_str()
+            .starts_with("https://duckduckgo.com/?q=hola+mundo"));
+        assert!(normalize("javascript:alert(1)")
+            .as_str()
+            .starts_with("https://duckduckgo.com/?q="));
     }
 }

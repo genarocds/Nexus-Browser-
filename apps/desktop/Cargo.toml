@@ -1,0 +1,12 @@
+[package]
+name = "nexus-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nexus-core = { path = "../../crates/nexus-core" }
+nexus-tabs = { path = "../../crates/nexus-tabs" }
+nexus-adblock = { path = "../../crates/nexus-adblock" }
+nexus-storage = { path = "../../crates/nexus-storage" }
+# Añade Tauri con: cargo tauri init (dentro de apps/desktop)

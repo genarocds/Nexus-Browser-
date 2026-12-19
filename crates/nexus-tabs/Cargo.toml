@@ -1,0 +1,10 @@
+[package]
+name = "nexus-tabs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nexus-core = { path = "../nexus-core" }
+nexus-engine = { path = "../nexus-engine" }
+serde.workspace = true

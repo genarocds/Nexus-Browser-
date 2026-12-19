@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nexus-core",
+    "crates/nexus-engine",
+    "crates/nexus-engine-servo",
+    "crates/nexus-tabs",
+    "crates/nexus-privacy",
+    "crates/nexus-adblock",
+    "crates/nexus-downloads",
+    "crates/nexus-vault",
+    "crates/nexus-storage",
+    "crates/nexus-ui",
+    "apps/desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+rusqlite = { version = "0.31", features = ["bundled"] }
+adblock = "0.8"
+url = "2"

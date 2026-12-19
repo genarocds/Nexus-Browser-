@@ -1,0 +1,8 @@
+[package]
+name = "nexus-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nexus-core = { path = "../nexus-core" }

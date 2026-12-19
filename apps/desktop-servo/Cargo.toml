@@ -28,5 +28,9 @@ serde_json.workspace = true
 winit = "0.30"
 dirs = "6"
 
+# En Windows, pide la GPU dedicada en laptops con dos GPU (NVIDIA Optimus / AMD).
+[target.'cfg(windows)'.dependencies]
+surfman = "0.14"
+
 [dev-dependencies]
 url.workspace = true

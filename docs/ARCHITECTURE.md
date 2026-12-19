@@ -1,25 +1,70 @@
 # Arquitectura
 
 ```
-apps/desktop          Prototipo Tauri (WebView del sistema). Se mantiene hasta tener el reemplazo.
-apps/desktop-servo    Ventana winit + Servo (binario `nexus-servo`). Destino de producción. Funciona, sin barra aún.
+apps/desktop          Prototipo Tauri (WebView del sistema, NO es Servo). Se mantiene
+                      hasta que el navegador con Servo tenga todas sus funciones.
+apps/desktop-servo    Navegador con Servo (binario `nexus-servo`). Destino de producción.
+  src/lib.rs          BrowserCore<E: WebEngine>: pestañas, enrutado de entrada,
+                      mensajes de la interfaz, historial. Sin Servo ni winit.
+  src/main.rs         Ventana winit + atajos. Conecta BrowserCore con ServoEngine.
+  chrome/chrome.html  Interfaz (pestañas + barra), renderizada por Servo.
 apps/android          (planeado) JNI + SurfaceView sobre el mismo motor.
 
 crates/
-  nexus-core          Tipos y errores compartidos.
-  nexus-engine        Contrato neutral del motor: ViewId, PixelSize, EngineEvent, InputEvent,
-                      Waker, WebEngine. Sin tipos de Servo.
-  nexus-engine-servo  ÚNICO crate que importa `servo` (feature "servo", apagada por defecto).
+  nexus-core          Tipos y errores comunes, normalize_input (dirección o búsqueda).
+  nexus-engine        Contrato neutral: ViewId, Rect, EngineEvent, InputEvent, Waker,
+                      WebEngine. Sin tipos de Servo.
+  nexus-engine-servo  ÚNICO crate que importa `servo` (feature "servo").
+  nexus-tabs          TabStrip: estado de pestañas, independiente del motor.
   nexus-storage       SQLite: historial con búsqueda FTS5.
-  nexus-tabs, nexus-privacy, nexus-adblock, nexus-downloads, nexus-vault, nexus-ui
-                      Esqueletos. Se implementan después de validar el renderizado.
+  nexus-privacy, nexus-adblock, nexus-downloads, nexus-vault, nexus-ui
+                      Esqueletos. Se implementan con el navegador ya funcional.
 ```
 
-Reglas:
+## Cómo se dibuja una ventana
 
-1. Ningún crate fuera de `nexus-engine-servo` depende de `servo`. La UI habla solo con `nexus_engine`.
-2. Un solo `Servo` por proceso, en el hilo principal. Cada pestaña es una `WebView`.
-3. La interfaz del navegador será HTML/CSS renderizado por Servo, no un segundo motor.
-4. AdBlock y privacidad se conectan a `load_web_resource` y `request_navigation` del delegado de Servo.
+```
+              WindowRenderingContext (OpenGL de la ventana)
+                 ▲                      ▲
+   blit (render_to_parent_callback)     │ blit
+                 │                      │
+ OffscreenRenderingContext       OffscreenRenderingContext (uno por pestaña)
+        ▲                               ▲
+ WebView "interfaz" (privilegiada)  WebView de la pestaña activa
+ https://nexus.internal/chrome.html  (las demás pestañas: ocultas)
+```
 
-Detalles y fuentes: `docs/SERVO_INTEGRATION_RESEARCH.md`.
+- Un solo `Servo` por proceso, en el hilo principal. Cada pestaña es una `WebView`.
+- Cada vista dibuja en su propio `OffscreenRenderingContext`. `present()` copia cada
+  vista visible a su rectángulo de la ventana y muestra el cuadro.
+- Sin ventana (pruebas) todas las vistas comparten un `SoftwareRenderingContext`.
+
+## Interfaz ↔ núcleo
+
+- La interfaz se sirve desde `https://nexus.internal/chrome.html`. Ese host nunca sale
+  a la red: `load_web_resource` lo intercepta y responde desde memoria.
+- Interfaz → núcleo: `fetch("/ipc?m=<json>")` → `EngineEvent::Message`.
+  Mensajes: `navigate`, `back`, `forward`, `reload`, `new_tab`, `close_tab`,
+  `switch_tab`, `focus_content`, `state_applied`.
+- Núcleo → interfaz: `evaluate_script("nexus.update(<estado>)")`.
+- Solo la vista privilegiada puede usar `nexus.internal`. Las páginas normales reciben 403,
+  y el núcleo ignora los mensajes que no vengan de la interfaz.
+
+## Entrada
+
+`BrowserCore::handle_input` manda el ratón a la vista que está bajo el puntero
+(traduciendo coordenadas) y el teclado a la vista que tuvo el último clic
+(interfaz o página). Ctrl+L pone el teclado en la barra.
+
+## Historial
+
+`UrlChanged` → `History::record_visit`, `TitleChanged` → `History::update_title`.
+Solo `http`, `https` y `file`; nunca `nexus.internal`, `about:` ni `data:`.
+
+## Reglas
+
+1. Ningún crate fuera de `nexus-engine-servo` depende de `servo`.
+2. La interfaz es HTML/CSS renderizado por Servo: un solo motor.
+3. AdBlock y privacidad se conectan a `load_web_resource` y `request_navigation`.
+
+Detalles: `docs/SERVO_INTEGRATION_RESEARCH.md`, `docs/WINDOWS_VALIDATION.md`.

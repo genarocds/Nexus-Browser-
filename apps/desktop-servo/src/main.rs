@@ -25,6 +25,10 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+// Exporta los símbolos que piden la GPU dedicada en laptops Windows con dos GPU.
+#[cfg(windows)]
+surfman::declare_surfman!();
+
 const DEFAULT_URL: &str = "https://servo.org";
 
 /// Evento que manda el waker para que el hilo principal procese a Servo.

@@ -4,17 +4,18 @@ Estado real a 2026-12-19. Servo es el motor obligatorio de producción.
 
 | # | Fase | Estado |
 |---|---|---|
-| 0 | Prototipo Tauri (WebView del sistema, **no es Servo**) | ✅ Funciona en Linux: barra de URL, atrás/adelante/recargar |
-| 0b | Historial con búsqueda de texto completo (SQLite FTS5) | ✅ En `nexus-storage`, conectado al prototipo Tauri |
-| 1 | Spike de Servo 0.9 | ✅ Compila y renderiza en Linux (prueba de píxeles). Ver `SERVO_INTEGRATION_RESEARCH.md` |
-| 2 | Shell de escritorio con Servo (`apps/desktop-servo`: winit + `WindowRenderingContext`) | ✅ Renderiza en ventana (Linux/X11, Mesa). Reenvía ratón, rueda, teclado, tamaño y HiDPI. Sin barra de direcciones aún |
-| 3 | **Interfaz del navegador renderizada por Servo** (barra de direcciones, tema oscuro premium) | ⏭ Siguiente |
-| 4 | Historial conectado a los eventos de Servo | Pendiente |
-| 5 | Pestañas (varias vistas en un solo Servo) | Pendiente |
-| 6 | CI Linux + verificación en Windows 11 | Pendiente |
-| 7 | Android (JNI + SurfaceView) | Pendiente |
-| 8 | AdBlock EasyList (`load_web_resource`) | Bloqueado hasta validar el renderizado |
-| 9 | Privacidad (`request_navigation`) | Bloqueado hasta validar el renderizado |
-| 10 | Descargas | Bloqueado; Servo 0.9 no tiene API dedicada |
-| 11 | Bóveda de contraseñas cifrada | Bloqueado hasta validar el renderizado |
-| 12 | Retirar el prototipo Tauri | Cuando el shell de Servo iguale sus funciones |
+| 0 | Prototipo Tauri (WebView del sistema, **no es Servo**) | ✅ Funciona en Linux. En Windows faltaba `icon.ico` (corregido, ver CI) |
+| 0b | Historial con búsqueda de texto completo (SQLite FTS5) | ✅ `nexus-storage` |
+| 1 | Spike de Servo 0.9 | ✅ Ver `SERVO_INTEGRATION_RESEARCH.md` |
+| 2 | Ventana con Servo (winit + `WindowRenderingContext`) | ✅ Linux/X11 (Mesa) |
+| 3 | Interfaz renderizada por Servo (pestañas, barra, carga, seguridad, tema oscuro) | ✅ Linux. Composición con `OffscreenRenderingContext` |
+| 4 | Pestañas (varias `WebView` en un solo Servo) | ✅ Crear, cerrar, cambiar, indicador activo, estado propio |
+| 5 | Historial conectado a eventos de Servo | ✅ URL y título |
+| 6 | Windows | 🟡 Ver `WINDOWS_VALIDATION.md` (CI en Windows Server 2025; Windows 11 sin probar) |
+| 7 | Sugerencias del historial en la barra, menú contextual, diálogos, `<select>`, IME | ⏭ Siguiente |
+| 8 | Android (JNI + SurfaceView) | Pendiente |
+| 9 | AdBlock EasyList (`load_web_resource`) | Pendiente |
+| 10 | Privacidad (`request_navigation`) | Pendiente |
+| 11 | Descargas (Servo 0.9 no tiene API dedicada) | Pendiente |
+| 12 | Bóveda de contraseñas cifrada | Pendiente |
+| 13 | Retirar el prototipo Tauri | Cuando el navegador con Servo iguale sus funciones |

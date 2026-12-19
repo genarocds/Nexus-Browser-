@@ -27,13 +27,39 @@ jobs:
           clang --version
       - uses: Swatinem/rust-cache@v2
       # Primero Servo: es lo que se valida aquí. El prototipo Tauri va al final.
+      - name: Compilar Servo (pruebas y navegador)
+        run: |
+          cargo test -p nexus-engine-servo -p nexus-desktop-servo --features nexus-engine-servo/servo,nexus-desktop-servo/servo --no-run
+          cargo build -p nexus-desktop-servo --features servo
+      # El runner es una VM Hyper-V sin GPU: su OpenGL (GDI) no tiene las extensiones
+      # que pide surfman. Se usa Mesa llvmpipe (OpenGL por software) SOLO en CI,
+      # copiando sus DLL junto a cada ejecutable. Aprobado por el dueño el 2026-12-19.
+      # Un PC real usa el driver de su GPU.
+      - name: Mesa llvmpipe para el runner sin GPU (solo CI)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R pal1000/mesa-dist-win --pattern "*release-msvc.7z" -D mesa
+          Get-ChildItem mesa | Select-Object Name, Length
+          7z x (Get-ChildItem mesa\*.7z).FullName -omesa\out -y | Out-Null
+          $dlls = Get-ChildItem mesa\out\x64\*.dll
+          $dlls | Select-Object Name
+          $exes = Get-ChildItem target\debug -Recurse -Filter *.exe |
+            Where-Object { $_.Name -match '^(browser|headless|nexus-servo)' }
+          foreach ($dir in ($exes | ForEach-Object { $_.DirectoryName } | Sort-Object -Unique)) {
+            Write-Host "Mesa -> $dir"
+            $dlls | Copy-Item -Destination $dir -Force
+          }
       - name: Pruebas de Servo (motor + navegador, sin ventana)
+        env:
+          GALLIUM_DRIVER: llvmpipe
         run: cargo test -p nexus-engine-servo -p nexus-desktop-servo --features nexus-engine-servo/servo,nexus-desktop-servo/servo --no-fail-fast -- --nocapture
-      - name: Compilar navegador con Servo
-        run: cargo build -p nexus-desktop-servo --features servo
       - name: Ejecutar navegador con ventana (captura)
         if: always()
         shell: pwsh
+        env:
+          GALLIUM_DRIVER: llvmpipe
         run: |
           $a = "file:///" + ((Resolve-Path tests/pages/a.html).Path -replace '\\','/')
           $r = "file:///" + ((Resolve-Path tests/pages/render.html).Path -replace '\\','/')

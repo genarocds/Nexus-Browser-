@@ -50,3 +50,5 @@ cargo clippy -p nexus-engine-servo -p nexus-desktop-servo \
   El runner de Windows es una VM sin GPU: `SoftwareRenderingContext` y la ventana fallan allí
   con `RequiredExtensionUnavailable`. Ver `docs/WINDOWS_VALIDATION.md`.
 - No agregar al CI descargas de binarios de terceros sin aprobación del dueño.
+  Aprobado (2026-12-19): Mesa llvmpipe de `pal1000/mesa-dist-win`, solo en el job de Windows,
+  para tener OpenGL por software en el runner sin GPU. No se distribuye con el navegador.

@@ -18,6 +18,11 @@ servo = [
     "dep:http",
 ]
 
+# Solo Windows: usa ANGLE (Direct3D 11) en vez de WGL/OpenGL. Compila ANGLE desde el
+# código fuente (crate oficial `mozangle`). Sirve en equipos sin el driver OpenGL con
+# `WGL_NV_DX_interop` que necesita surfman, como las VM sin GPU del CI.
+angle = ["servo", "servo/no-wgl"]
+
 [dependencies]
 nexus-core = { path = "../nexus-core" }
 nexus-engine = { path = "../nexus-engine" }

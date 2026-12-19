@@ -16,6 +16,7 @@ required-features = ["servo"]
 
 [features]
 servo = ["nexus-engine-servo/servo"]
+angle = ["servo", "nexus-engine-servo/angle"]
 
 [dependencies]
 nexus-core = { path = "../../crates/nexus-core" }

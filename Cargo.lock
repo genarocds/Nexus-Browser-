@@ -1930,6 +1930,7 @@ name = "nexus-desktop"
 version = "0.1.0"
 dependencies = [
  "nexus-core",
+ "nexus-storage",
  "serde",
  "serde_json",
  "tauri",
@@ -1971,9 +1972,8 @@ dependencies = [
 name = "nexus-storage"
 version = "0.1.0"
 dependencies = [
- "nexus-core",
  "rusqlite",
- "serde_json",
+ "serde",
 ]
 
 [[package]]

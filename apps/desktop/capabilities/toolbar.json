@@ -1,8 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "toolbar",
-  "description": "Solo la barra local puede llamar comandos; las páginas web no.",
+  "description": "La barra local: navegar, buscar en el historial y borrarlo.",
   "windows": ["main"],
   "webviews": ["toolbar"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "allow-navigate",
+    "allow-history",
+    "allow-search-history",
+    "allow-clear-history",
+    "allow-set-panel"
+  ]
 }

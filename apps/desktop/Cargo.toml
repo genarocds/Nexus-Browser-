@@ -9,6 +9,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 nexus-core = { path = "../../crates/nexus-core" }
+nexus-storage = { path = "../../crates/nexus-storage" }
 tauri = { version = "2", features = ["unstable"] }
 serde.workspace = true
 serde_json.workspace = true

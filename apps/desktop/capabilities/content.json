@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "content",
+  "description": "Las páginas web solo pueden entregar su propio título y texto al historial.",
+  "windows": ["main"],
+  "webviews": ["content"],
+  "remote": { "urls": ["https://*", "http://*"] },
+  "permissions": ["allow-index-page"]
+}

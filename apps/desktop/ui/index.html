@@ -1,29 +1,100 @@
 <!DOCTYPE html>
 <html lang="es"><head><meta charset="utf-8"><title>Nexus</title>
 <style>
-*{box-sizing:border-box;margin:0}
-body{height:48px;display:flex;align-items:center;gap:6px;padding:0 8px;background:#1d1f23;font:14px system-ui,sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#1d1f23;color:#e6e6e6;font:14px system-ui,sans-serif;overflow:hidden}
+#bar{height:48px;display:flex;align-items:center;gap:6px;padding:0 8px}
 button{width:32px;height:32px;border:0;border-radius:6px;background:transparent;color:#ccc;font-size:16px;cursor:pointer}
 button:hover{background:#2e3137}
-input{flex:1;height:32px;border:1px solid #33363c;border-radius:16px;padding:0 14px;background:#2a2d32;color:#eee;outline:none}
-input:focus{border-color:#3b82f6}
+#url{flex:1;height:32px;border:1px solid #33363c;border-radius:16px;padding:0 14px;background:#2a2d32;color:#eee;outline:none;font:inherit}
+#url:focus{border-color:#3b82f6}
+#panel{height:calc(100% - 48px);display:flex;flex-direction:column;border-top:1px solid #2e3137}
+#panel[hidden]{display:none}
+#results{flex:1;overflow-y:auto;list-style:none;padding:4px 8px}
+#results li{padding:8px 10px;border-radius:8px;cursor:pointer}
+#results li.sel,#results li:hover{background:#2a2d32}
+#results li.empty{color:#888;cursor:default;background:none}
+.t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.u{color:#7aa7ff;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s{color:#aaa;font-size:12px;margin-top:2px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+mark{background:#3b4a6b;color:#fff;border-radius:2px}
+#foot{display:flex;justify-content:space-between;align-items:center;padding:6px 16px;color:#888;font-size:12px;border-top:1px solid #2e3137}
+#clear{width:auto;height:26px;padding:0 10px;font-size:12px;color:#e88}
 </style></head><body>
-<button id="back" title="Atrás">←</button>
-<button id="fwd" title="Adelante">→</button>
-<button id="reload" title="Recargar">↻</button>
-<input id="url" placeholder="Busca o escribe una dirección" autocomplete="off" spellcheck="false">
+<div id="bar">
+  <button id="back" title="Atrás">←</button>
+  <button id="fwd" title="Adelante">→</button>
+  <button id="reload" title="Recargar">↻</button>
+  <input id="url" placeholder="Busca, escribe una dirección o busca en tu historial" autocomplete="off" spellcheck="false">
+</div>
+<div id="panel" hidden>
+  <ul id="results"></ul>
+  <div id="foot"><span id="hint">Historial reciente</span><button id="clear">Borrar historial</button></div>
+</div>
 <script>
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
-const url = document.getElementById('url');
-url.addEventListener('keydown', async e => {
-  if (e.key !== 'Enter') return;
-  try { url.value = await invoke('navigate', { input: url.value }); url.blur(); }
-  catch (err) { console.error(err); }
+const $ = id => document.getElementById(id);
+const url = $('url'), panel = $('panel'), list = $('results'), hint = $('hint');
+let open = false, items = [], sel = -1, timer = null;
+
+const esc = s => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const mark = s => esc(s).replaceAll('\u0002', '<mark>').replaceAll('\u0003', '</mark>');
+
+async function setOpen(v) {
+  if (v === open) return;
+  open = v; panel.hidden = !v;
+  try { await invoke('set_panel', { open: v }); } catch (e) { console.error(e); }
+}
+async function refresh() {
+  try { items = await invoke('search_history', { query: url.value }); } catch (e) { items = []; }
+  sel = -1;
+  hint.textContent = url.value.trim() ? 'Resultados del historial' : 'Historial reciente';
+  render();
+}
+function render() {
+  list.innerHTML = items.length
+    ? items.map((it, i) => `<li data-i="${i}" class="${i === sel ? 'sel' : ''}">
+        <div class="t">${esc(it.title || it.url)}</div>
+        <div class="u">${esc(it.url)}</div>
+        ${it.snippet ? `<div class="s">${mark(it.snippet)}</div>` : ''}</li>`).join('')
+    : '<li class="empty">Nada en el historial todavía</li>';
+  const s = list.querySelector('.sel'); if (s) s.scrollIntoView({ block: 'nearest' });
+}
+async function go(text) {
+  if (!text.trim()) return;
+  await setOpen(false);
+  url.blur();
+  try { url.value = await invoke('navigate', { input: text }); } catch (e) { console.error(e); }
+}
+
+url.addEventListener('focus', () => { url.select(); setOpen(true); refresh(); });
+url.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== url) setOpen(false); }, 150));
+url.addEventListener('input', () => { setOpen(true); clearTimeout(timer); timer = setTimeout(refresh, 120); });
+url.addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!items.length) return;
+    sel = e.key === 'ArrowDown' ? Math.min(sel + 1, items.length - 1) : Math.max(sel - 1, -1);
+    render();
+  } else if (e.key === 'Enter') {
+    go(sel >= 0 ? items[sel].url : url.value);
+  } else if (e.key === 'Escape') {
+    setOpen(false); url.blur();
+  }
 });
-url.addEventListener('focus', () => url.select());
-document.getElementById('back').onclick = () => invoke('history', { action: 'back' });
-document.getElementById('fwd').onclick = () => invoke('history', { action: 'forward' });
-document.getElementById('reload').onclick = () => invoke('history', { action: 'reload' });
+list.addEventListener('mousedown', e => {
+  e.preventDefault();
+  const li = e.target.closest('li[data-i]');
+  if (li) go(items[+li.dataset.i].url);
+});
+$('clear').addEventListener('mousedown', async e => {
+  e.preventDefault();
+  if (!confirm('¿Borrar todo el historial? No se puede deshacer.')) return;
+  await invoke('clear_history'); refresh();
+});
+$('back').onclick = () => invoke('history', { action: 'back' });
+$('fwd').onclick = () => invoke('history', { action: 'forward' });
+$('reload').onclick = () => invoke('history', { action: 'reload' });
 listen('url-changed', e => { if (document.activeElement !== url) url.value = e.payload; });
 </script></body></html>

@@ -197,7 +197,9 @@ The chrome uses text glyphs and CSS shapes instead.
 5. ✅ History hooked to `UrlChanged` / `TitleChanged`.
 6. ✅ Tabs (`nexus-tabs`) = several `ViewId`s on the same engine.
 7. ✅ CI: Linux and Windows jobs (`.github/workflows/servo.yml`).
-8. 🟡 Windows: compiles with MSVC; rendering not verified (see `WINDOWS_VALIDATION.md`).
+8. 🟡 Windows: with the `angle` feature (Servo `no-wgl`, ANGLE over Direct3D 11) it compiles,
+   renders and passes every test in CI (Windows Server 2025, no GPU). WGL needs the driver
+   extension `WGL_NV_DX_interop`. Not yet tried on a real Windows 11 PC (see `WINDOWS_VALIDATION.md`).
    Then Android JNI shell.
 9. Only then: AdBlock (`load_web_resource`), privacy, downloads, vault.
 10. Retire the Tauri prototype once the Servo shell has feature parity.

@@ -4,18 +4,23 @@ Fecha: 2026-12-19 · Rama: `feature/servo-engine-spike` · Servo `=0.9.0`
 
 ## Resumen honesto
 
-| Qué | Resultado | Dónde |
+| Qué | WGL (por defecto) | ANGLE (feature `angle`) |
 |---|---|---|
-| Compilar Servo 0.9 con MSVC (incluido SpiderMonkey / `mozjs_sys`) | ✅ **Funciona** (~9 min en limpio) | CI, Windows Server 2025 |
-| Compilar el navegador `nexus-servo.exe` | ✅ Funciona | CI |
-| Pruebas de lógica (pestañas, layout, mensajes, historial, URLs) | ✅ Pasan | CI |
-| Workspace completo + prototipo Tauri | ✅ Compila y pasa pruebas (después de agregar `icon.ico`) | CI |
-| Renderizado sin ventana (`SoftwareRenderingContext`) | ❌ `RequiredExtensionUnavailable` | CI (VM sin GPU) |
-| Renderizado en ventana (`WindowRenderingContext`) | ❌ `RequiredExtensionUnavailable` | CI (VM sin GPU) |
-| **Windows 11 en un PC real con GPU** | ⚪ **No probado** | — |
+| Compilar Servo 0.9 con MSVC (incluido SpiderMonkey) | ✅ ~9 min | ✅ ~8 min (compila ANGLE desde el código fuente) |
+| Pruebas de lógica | ✅ | ✅ |
+| Renderizado sin ventana (`headless.rs`: píxeles, clic, teclado, rueda) | ❌ `RequiredExtensionUnavailable` | ✅ **pasa** |
+| Navegador completo (`browser.rs`: interfaz, pestañas, historial, tamaño) | ❌ `RequiredExtensionUnavailable` | ✅ **pasa** |
+| `nexus-servo.exe` con ventana + captura | ❌ no inicia | ✅ **exit code 0, captura guardada** |
+| Workspace completo + prototipo Tauri | ✅ | ✅ |
+| **Windows 11 en un PC real con GPU** | ⚪ no probado | ⚪ no probado |
 
-**No se declara soporte de Windows.** Servo compila en Windows, pero todavía no se ha
-visto renderizar allí.
+Todo esto se verificó en el CI (Windows Server 2025, VM sin GPU), ejecución
+`50523204876` del 2026-12-19. La imagen de la captura está en el artefacto
+`windows-evidence` de esa ejecución en GitHub.
+
+**Conclusión:** en Windows, Servo + Nexus renderizan y pasan todas las pruebas usando
+**ANGLE**. Falta confirmarlo en un PC con Windows 11 real, así que todavía no se declara
+soporte completo de Windows 11.
 
 ## Entorno probado
 
@@ -60,37 +65,41 @@ Antes fallaba: `icons/icon.ico not found; required for generating a Windows Reso
 file during tauri-build`. Se agregó `apps/desktop/icons/icon.ico`. Ahora el workspace
 compila y pasa sus pruebas en Windows.
 
-## Causa del fallo de renderizado
+## Por qué WGL falla y ANGLE funciona
 
-surfman (la capa OpenGL de Servo) necesita extensiones de OpenGL que el OpenGL básico de
-Windows (GDI, software, versión 1.1) no tiene. La VM del runner no tiene GPU ni driver
-OpenGL de fabricante, así que tanto el contexto por software como el de ventana fallan
-al crearse. Ni Nexus ni la compilación tienen la culpa.
+- surfman (la capa OpenGL de Servo) con **WGL** solo crea el dispositivo si el driver tiene
+  la extensión **`WGL_NV_DX_interop`** (`surfman-0.14.0/src/wgl/device.rs`, línea 181).
+  Los drivers de NVIDIA, AMD e Intel la tienen. El OpenGL básico de Windows (GDI) no.
+- **Mesa llvmpipe** (OpenGL por software, aprobado por el dueño y probado el 2026-12-19)
+  **tampoco** la tiene: el error fue el mismo. Se quitó del CI.
+- **ANGLE** traduce OpenGL ES a **Direct3D 11**. Windows siempre tiene D3D11, incluso sin GPU
+  (con su renderizador por software WARP). Servo 0.9 lo activa con su feature `no-wgl`,
+  que compila ANGLE desde el código fuente con el crate oficial `mozangle`.
 
-En Linux el mismo problema se resuelve con Mesa (llvmpipe), que viene en el sistema.
+## Cómo compilar con ANGLE
 
-## Cambios hechos para Windows
+```powershell
+cargo run -p nexus-desktop-servo --features angle -- https://servo.org
+```
 
-- `apps/desktop/icons/icon.ico` (prototipo Tauri).
-- `surfman::declare_surfman!()` en `apps/desktop-servo/src/main.rs`: exporta
-  `NvOptimusEnablement` y `AmdPowerXpressRequestHighPerformance` para que las laptops
-  con dos GPU usen la dedicada. surfman avisaba de esto en los registros.
-- El CI corre primero lo de Servo, y en Windows ya **no** usa `continue-on-error`:
-  el job de Windows se queda en rojo hasta verificar el renderizado.
+- ANGLE genera `libEGL.dll` y `libGLESv2.dll` en `target\debug\build\mozangle-*\out\`.
+  **Tienen que estar junto al `.exe`** (el CI las copia; ver `.github/workflows/servo.yml`).
+- Con Visual Studio 2026 (MSVC 14.52) y un clang anterior al 22, bindgen falla con
+  `STL1000: Unexpected compiler version, expected Clang 22 or newer`. Se resuelve con:
+  ```powershell
+  $env:BINDGEN_EXTRA_CLANG_ARGS = "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+  ```
 
-## Opciones para verificar el renderizado
+## Decisión pendiente: ¿WGL o ANGLE para la versión de Windows?
 
-1. **Probar en un PC con Windows 11 y GPU** (la verificación que de verdad cuenta):
-   ```powershell
-   rustup default stable-x86_64-pc-windows-msvc
-   cargo test -p nexus-engine-servo -p nexus-desktop-servo --features nexus-engine-servo/servo,nexus-desktop-servo/servo
-   cargo run -p nexus-desktop-servo --features servo -- https://servo.org --screenshot ventana.png
-   ```
-2. **Mesa llvmpipe en el CI** (OpenGL por software, como en Linux). Implica descargar
-   en el runner binarios de terceros (por ejemplo, de `pal1000/mesa-dist-win`) y poner sus
-   DLL junto a los `.exe` de prueba. **Bloqueado a la espera de que el dueño lo apruebe**:
-   no se agrega sin permiso explícito.
-3. Un runner con GPU (de pago o propio).
+| | WGL | ANGLE |
+|---|---|---|
+| Funciona en PCs sin `WGL_NV_DX_interop` (VM, escritorio remoto, drivers viejos) | No | Sí |
+| DLL extra junto al `.exe` | No | Sí (~12 MB) |
+| Compilación | Más rápida | +ANGLE desde el código fuente |
+
+Recomendación: **ANGLE por defecto en Windows**, porque funciona en más equipos.
+Primero hay que probar los dos en un Windows 11 real con GPU.
 
 ## Pendiente en Windows (después de que renderice)
 

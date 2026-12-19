@@ -47,8 +47,10 @@ cargo clippy -p nexus-engine-servo -p nexus-desktop-servo \
   Solo la vista privilegiada puede usar `nexus.internal`.
 - `--screenshot` espera a que la interfaz confirme con `state_applied`; si no, la foto sale sin pestañas.
 - CI (`.github/workflows/servo.yml`) corre en Windows y Linux en cada push a `feature/**`.
-  El runner de Windows es una VM sin GPU: `SoftwareRenderingContext` y la ventana fallan allí
-  con `RequiredExtensionUnavailable`. Ver `docs/WINDOWS_VALIDATION.md`.
+  El runner de Windows es una VM sin GPU: con WGL, Servo falla con `RequiredExtensionUnavailable`
+  (surfman exige `WGL_NV_DX_interop`). Con la feature `angle` todo pasa. Ver `docs/WINDOWS_VALIDATION.md`.
+- Windows + ANGLE: `libEGL.dll` y `libGLESv2.dll` (de `target/debug/build/mozangle-*/out`) van
+  junto al `.exe`. Con VS 2026 y clang < 22: `BINDGEN_EXTRA_CLANG_ARGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`.
 - No agregar al CI descargas de binarios de terceros sin aprobación del dueño.
   Mesa llvmpipe (aprobado el 2026-12-19) se probó y NO sirve: surfman con WGL exige
   `WGL_NV_DX_interop`, que Mesa no tiene. Se quitó. En Windows el CI usa la feature `angle`

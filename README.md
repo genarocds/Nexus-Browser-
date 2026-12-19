@@ -11,7 +11,7 @@ privacidad, pestañas, descargas y bóveda de contraseñas cifrada.
 | Parte | Estado |
 |---|---|
 | Navegador con Servo (`apps/desktop-servo`, binario `nexus-servo`) | ✅ **Linux**: ventana, interfaz renderizada por Servo, pestañas, navegación, historial |
-| Windows | 🟡 Servo **compila** con MSVC. Renderizado **no verificado** (el runner de CI no tiene GPU). Ver `docs/WINDOWS_VALIDATION.md` |
+| Windows | 🟡 Con la feature `angle` (ANGLE/Direct3D 11) **compila, renderiza y pasa todas las pruebas** en el CI (Windows Server 2025, sin GPU). Con WGL falla en ese equipo. **Falta probarlo en un Windows 11 real.** Ver `docs/WINDOWS_VALIDATION.md` |
 | Prototipo Tauri (`apps/desktop`) | Usa el WebView del sistema, **no Servo**. Se mantiene hasta reemplazarlo |
 | Android, AdBlock, privacidad, descargas, bóveda | Pendientes (esqueletos) |
 
@@ -49,6 +49,9 @@ cargo run -p nexus-desktop-servo --features servo -- https://servo.org
 cargo run -p nexus-desktop-servo --features servo -- URL1 URL2 --screenshot ventana.png
 cargo test -p nexus-engine-servo -p nexus-desktop-servo \
   --features nexus-engine-servo/servo,nexus-desktop-servo/servo
+
+# Windows: con ANGLE (Direct3D 11). Copia libEGL.dll y libGLESv2.dll junto al .exe
+cargo run -p nexus-desktop-servo --features angle -- https://servo.org
 
 cargo run -p nexus-desktop                    # prototipo Tauri (no es Servo)
 ```

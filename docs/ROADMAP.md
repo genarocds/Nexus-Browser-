@@ -4,14 +4,14 @@ Estado real a 2026-12-19. Servo es el motor obligatorio de producción.
 
 | # | Fase | Estado |
 |---|---|---|
-| 0 | Prototipo Tauri (WebView del sistema, **no es Servo**) | ✅ Funciona en Linux. En Windows faltaba `icon.ico` (corregido, ver CI) |
+| 0 | Prototipo Tauri (WebView del sistema, **no es Servo**) | ✅ Linux. En Windows compila y pasa pruebas en CI |
 | 0b | Historial con búsqueda de texto completo (SQLite FTS5) | ✅ `nexus-storage` |
 | 1 | Spike de Servo 0.9 | ✅ Ver `SERVO_INTEGRATION_RESEARCH.md` |
 | 2 | Ventana con Servo (winit + `WindowRenderingContext`) | ✅ Linux/X11 (Mesa) |
 | 3 | Interfaz renderizada por Servo (pestañas, barra, carga, seguridad, tema oscuro) | ✅ Linux. Composición con `OffscreenRenderingContext` |
 | 4 | Pestañas (varias `WebView` en un solo Servo) | ✅ Crear, cerrar, cambiar, indicador activo, estado propio |
 | 5 | Historial conectado a eventos de Servo | ✅ URL y título |
-| 6 | Windows | 🟡 Ver `WINDOWS_VALIDATION.md` (CI en Windows Server 2025; Windows 11 sin probar) |
+| 6 | Windows | 🟡 Con ANGLE: compila, renderiza y pasa todas las pruebas en CI (Windows Server 2025). Falta un Windows 11 real y decidir WGL o ANGLE |
 | 7 | Sugerencias del historial en la barra, menú contextual, diálogos, `<select>`, IME | ⏭ Siguiente |
 | 8 | Android (JNI + SurfaceView) | Pendiente |
 | 9 | AdBlock EasyList (`load_web_resource`) | Pendiente |

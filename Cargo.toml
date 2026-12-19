@@ -12,6 +12,7 @@ members = [
     "crates/nexus-storage",
     "crates/nexus-ui",
     "apps/desktop",
+    "apps/desktop-servo",
 ]
 
 [workspace.package]

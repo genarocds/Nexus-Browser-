@@ -83,7 +83,7 @@ Embedding takes five steps (from the crate docs in `lib.rs`):
 
 ```
 apps/desktop (Tauri, system WebView)   ← current prototype, kept until replaced
-apps/desktop-servo (planned)            ← winit window + Servo, production target
+apps/desktop-servo (nexus-servo)        ← winit window + Servo, production target (working)
 apps/android (planned)                  ← JNI + SurfaceView, same engine crate
 
          UI / tabs / storage / adblock
@@ -103,6 +103,14 @@ Rules:
   is a single rendering engine.
 - The `servo` feature is off by default so `cargo check --workspace` stays fast.
   CI must run the `--features servo` job separately.
+
+### Engine contract additions (2026-12-19)
+
+`nexus-engine` now also defines `Waker` (`Send + Sync`, required by Servo's
+`EventLoopWaker`), `InputEvent` (mouse move/button, wheel, key with DOM names),
+`Modifiers`, `MouseButton`, plus `handle_input`, `set_scale_factor` and `present`.
+Wheel sign convention: positive `dy` scrolls up, the same as winit and Servo.
+The shell has no `servo` dependency: only `nexus-engine` + `nexus-engine-servo`.
 
 ## Compatibility findings
 
@@ -153,9 +161,14 @@ Rules:
 ## Technical limitations (honest list)
 
 - Not verified on Windows or Android yet.
-- No windowed (GPU) rendering verified yet: the test uses software rendering.
-- Input forwarding (keyboard, mouse, IME), dialogs, `<select>` and the context menu
-  still have to be implemented in the shell.
+- Windowed rendering verified only on Linux/X11 with Mesa (software GL under Xvfb), not
+  on a real GPU, Wayland or Windows.
+- Mouse, wheel and keyboard are forwarded. Still missing: IME/composition, clipboard
+  shortcuts, touch, dialogs (`alert`), `<select>` pop-ups, context menu, cursor shape.
+- Key names come from winit's `Debug` names, which match the DOM names for common keys;
+  rare keys may arrive as `Unidentified`.
+- Servo only resolves a click after a frame has been painted following the load.
+  Clicks sent earlier are lost (this matters for automated tests, not for users).
 - Downloads and password autofill have no first-class API in Servo 0.9.
 - Servo releases monthly, and the API can change between versions. We pin `=0.9.0`
   and upgrade on purpose.
@@ -165,10 +178,12 @@ Rules:
 
 1. ✅ Engine contract (`nexus-engine`): `ViewId`, `PixelSize`, `EngineEvent`, `WebEngine`.
 2. ✅ `ServoEngine` (`nexus-engine-servo`, feature `servo`) plus a headless render test.
-3. ⏭ **`apps/desktop-servo`**: winit window, `WindowRenderingContext`, one `ServoEngine`,
-   a waker that sends a winit user event, and `spin()` on that event. Forward resize,
-   mouse, wheel and keyboard. Show one page.
-4. Browser chrome as a second Servo `WebView` (reuse `apps/desktop/ui/index.html`),
+3. ✅ **`apps/desktop-servo`** (binary `nexus-servo`): winit 0.30 window, `WindowRenderingContext`,
+   one `ServoEngine`, a waker that sends a winit user event, and `spin()` on that event.
+   Forwards resize, HiDPI, mouse, wheel and keyboard. Verified 2026-12-19 under Xvfb + Mesa
+   (screenshot: `docs/img/servo-shell-linux.png`). Input verified by `tests/headless.rs`
+   (click into an `<input>`, typing, Backspace, wheel scroll).
+4. ⏭ Browser chrome as a second Servo `WebView` (reuse `apps/desktop/ui/index.html`),
    composited with `OffscreenRenderingContext`. Chrome ↔ Rust messages through a
    custom protocol or `evaluate_javascript`.
 5. Hook history (`nexus-storage`) to `EngineEvent::UrlChanged` and `TitleChanged`.

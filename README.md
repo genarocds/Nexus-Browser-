@@ -6,12 +6,17 @@ privacidad, pestañas, descargas y bóveda de contraseñas cifrada.
 
 ## Estado actual (honesto)
 
-- **Motor Servo 0.9**: integrado en `crates/nexus-engine-servo` y verificado en Linux
-  con una prueba que renderiza una página y comprueba sus píxeles. Todavía no hay ventana con Servo.
+- **Motor Servo 0.9**: integrado en `crates/nexus-engine-servo`. Pruebas reales en Linux:
+  renderizado (píxeles), clic, escritura en un campo y scroll con la rueda.
+- **Shell de escritorio con Servo** (`apps/desktop-servo`, binario `nexus-servo`): ventana
+  winit + OpenGL que muestra páginas con Servo y reenvía ratón, rueda y teclado.
+  Todavía **sin barra de direcciones ni pestañas**: la URL se pasa por la línea de comandos.
 - **Prototipo de escritorio** (`apps/desktop`): Tauri con el WebView del sistema
   (WebKitGTK / WebView2). **No usa Servo.** Tiene barra de URL, navegación e
   historial con búsqueda de texto completo. Se reemplazará por el shell de Servo.
 - AdBlock, privacidad, descargas y bóveda: esqueletos, aún sin implementar.
+
+![Nexus con Servo en Linux](docs/img/servo-shell-linux.png)
 
 Ver `docs/ROADMAP.md` y `docs/SERVO_INTEGRATION_RESEARCH.md`.
 
@@ -30,6 +35,10 @@ cargo run -p nexus-desktop                    # prototipo Tauri
 
 # Motor Servo (primera vez ~10 min; descarga SpiderMonkey precompilado)
 cargo test -p nexus-engine-servo --features servo
+
+# Navegador con Servo (atajos: Alt+← / Alt+→, F5 o Ctrl+R)
+cargo run -p nexus-desktop-servo --features servo -- https://servo.org
+cargo run -p nexus-desktop-servo --features servo -- URL --screenshot captura.png
 ```
 
 ## Licencia

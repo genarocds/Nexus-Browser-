@@ -21,6 +21,8 @@ cargo check --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo test -p nexus-engine-servo --features servo   # si tocaste el motor
+cargo clippy -p nexus-engine-servo -p nexus-desktop-servo \
+  --features nexus-engine-servo/servo,nexus-desktop-servo/servo --all-targets
 ```
 
 ## Datos útiles
@@ -29,3 +31,10 @@ cargo test -p nexus-engine-servo --features servo   # si tocaste el motor
 - `rusqlite` debe coincidir con el de Servo (hoy 0.38): solo puede enlazarse un SQLite.
 - `Cargo.lock` fija `rmp = 0.8.14` porque `adblock 0.8.12` no compila con `rmp 0.8.15`.
 - Linux sin pantalla: la prueba de Servo usa `SoftwareRenderingContext`, no necesita X.
+  Para probar el shell con ventana: `xvfb-run -a ./target/debug/nexus-servo URL --screenshot x.png`.
+- `apps/desktop-servo` usa `required-features = ["servo"]`: sin la feature no se compila,
+  así `cargo check --workspace` sigue rápido.
+- Servo admite una sola instancia por proceso: todas las pruebas con Servo van en una sola
+  función `#[test]` que reutiliza el motor.
+- Antes de mandar clics en pruebas, esperar un cuadro pintado después de la carga.
+- Convención de la rueda: `dy` positivo = subir (igual que winit y Servo).

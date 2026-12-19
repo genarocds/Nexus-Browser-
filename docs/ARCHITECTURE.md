@@ -2,12 +2,13 @@
 
 ```
 apps/desktop          Prototipo Tauri (WebView del sistema). Se mantiene hasta tener el reemplazo.
-apps/desktop-servo    (planeado) Ventana winit + Servo. Destino de producción.
+apps/desktop-servo    Ventana winit + Servo (binario `nexus-servo`). Destino de producción. Funciona, sin barra aún.
 apps/android          (planeado) JNI + SurfaceView sobre el mismo motor.
 
 crates/
   nexus-core          Tipos y errores compartidos.
-  nexus-engine        Contrato neutral del motor: ViewId, PixelSize, EngineEvent, WebEngine.
+  nexus-engine        Contrato neutral del motor: ViewId, PixelSize, EngineEvent, InputEvent,
+                      Waker, WebEngine. Sin tipos de Servo.
   nexus-engine-servo  ÚNICO crate que importa `servo` (feature "servo", apagada por defecto).
   nexus-storage       SQLite: historial con búsqueda FTS5.
   nexus-tabs, nexus-privacy, nexus-adblock, nexus-downloads, nexus-vault, nexus-ui

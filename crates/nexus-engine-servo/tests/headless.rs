@@ -1,29 +1,32 @@
-//! Prueba real de Servo sin ventana: carga una página, espera a que termine
-//! y comprueba el color de los píxeles renderizados.
+//! Pruebas reales de Servo sin ventana. Servo admite una sola instancia por
+//! proceso, así que todo va en una prueba que reutiliza el mismo motor.
 #![cfg(feature = "servo")]
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use nexus_engine::{EngineEvent, PixelSize, WebEngine};
+use nexus_engine::{
+    EngineEvent, InputEvent, Modifiers, MouseButton, PixelSize, ViewId, Waker, WebEngine,
+};
 use nexus_engine_servo::ServoEngine;
-use servo::EventLoopWaker;
 
 #[derive(Clone)]
 struct NoopWaker;
-impl EventLoopWaker for NoopWaker {
-    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+impl Waker for NoopWaker {
+    fn clone_box(&self) -> Box<dyn Waker> {
         Box::new(self.clone())
     }
     fn wake(&self) {}
 }
 
+const TIMEOUT: Duration = Duration::from_secs(60);
+
 fn spin_until(
     engine: &mut ServoEngine,
     mut done: impl FnMut(&EngineEvent) -> bool,
 ) -> Vec<EngineEvent> {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + TIMEOUT;
     let mut seen = Vec::new();
     while Instant::now() < deadline {
         engine.spin();
@@ -39,19 +42,49 @@ fn spin_until(
     panic!("Servo no terminó a tiempo. Eventos: {seen:?}");
 }
 
-#[test]
-fn renderiza_una_pagina_local_y_reporta_eventos() {
-    let size = PixelSize {
-        width: 320,
-        height: 240,
-    };
-    let mut engine = ServoEngine::new_headless(size, Box::new(NoopWaker)).unwrap();
+fn wait_title(engine: &mut ServoEngine, view: ViewId, want: &str) {
+    spin_until(
+        engine,
+        |e| matches!(e, EngineEvent::TitleChanged { view: v, title: Some(t) } if *v == view && t == want),
+    );
+}
+
+/// Espera a que termine la carga y a que llegue un cuadro pintado después,
+/// para que Servo pueda resolver en qué elemento cae cada clic.
+/// La página debe cambiar algo en `onload` (ver `READY`).
+fn load_and_wait_frame(engine: &mut ServoEngine) {
+    let mut loaded = false;
+    spin_until(engine, |e| {
+        if matches!(e, EngineEvent::LoadFinished { .. }) {
+            loaded = true;
+        }
+        loaded && matches!(e, EngineEvent::FrameReady { .. })
+    });
+}
+
+const READY: &str =
+    "onload='requestAnimationFrame(()=>document.body.style.background=`rgb(1,2,3)`)'";
+
+fn key(engine: &mut ServoEngine, view: ViewId, k: &str, code: &str) {
+    for pressed in [true, false] {
+        engine.handle_input(
+            view,
+            InputEvent::Key {
+                key: k.into(),
+                code: code.into(),
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::default(),
+            },
+        );
+        engine.spin();
+    }
+}
+
+fn check_render(engine: &mut ServoEngine) {
     let html = "data:text/html,<title>Nexus</title><body style='margin:0;background:rgb(255,0,0)'>";
     let view = engine.create_view(html).unwrap();
-
-    let events = spin_until(&mut engine, |e| {
-        matches!(e, EngineEvent::LoadFinished { .. })
-    });
+    let events = spin_until(engine, |e| matches!(e, EngineEvent::LoadFinished { .. }));
     assert!(events
         .iter()
         .any(|e| matches!(e, EngineEvent::UrlChanged { .. })));
@@ -64,7 +97,7 @@ fn renderiza_una_pagina_local_y_reporta_eventos() {
         .take_screenshot(None, move |r| {
             *slot.borrow_mut() = Some(r.expect("captura"))
         });
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + TIMEOUT;
     while shot.borrow().is_none() {
         assert!(Instant::now() < deadline, "la captura no llegó");
         engine.spin();
@@ -77,7 +110,74 @@ fn renderiza_una_pagina_local_y_reporta_eventos() {
         &[255, 0, 0],
         "se esperaba fondo rojo, llegó {px:?}"
     );
-
     let title = engine.servo_view(view).unwrap().page_title();
     assert_eq!(title.as_deref(), Some("Nexus"));
+    engine.close_view(view);
+}
+
+fn check_click_and_typing(engine: &mut ServoEngine) {
+    // Un campo que ocupa toda la página; el título refleja lo que se escribe.
+    let html = format!(
+        "data:text/html,<title>listo</title><body style='margin:0' {READY}>\
+        <input id=i style='position:absolute;inset:0;width:100%;height:100%;font-size:40px' \
+        oninput='document.title=\"t:\"+this.value'>"
+    );
+    let view = engine.create_view(&html).unwrap();
+    load_and_wait_frame(engine);
+
+    engine.handle_input(view, InputEvent::MouseMove { x: 100.0, y: 100.0 });
+    for pressed in [true, false] {
+        engine.handle_input(
+            view,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                pressed,
+                x: 100.0,
+                y: 100.0,
+            },
+        );
+        engine.spin();
+    }
+    key(engine, view, "h", "KeyH");
+    key(engine, view, "i", "KeyI");
+    wait_title(engine, view, "t:hi");
+    key(engine, view, "Backspace", "Backspace");
+    wait_title(engine, view, "t:h");
+    engine.close_view(view);
+}
+
+fn check_wheel(engine: &mut ServoEngine) {
+    let html = format!(
+        "data:text/html,<title>0</title><body style='margin:0;height:5000px' {READY}>\
+        <script>addEventListener('scroll',()=>document.title='scrolled')</script>"
+    );
+    let view = engine.create_view(&html).unwrap();
+    load_and_wait_frame(engine);
+    engine.handle_input(view, InputEvent::MouseMove { x: 100.0, y: 100.0 });
+    // dy negativo = bajar (convención de Servo y winit).
+    engine.handle_input(
+        view,
+        InputEvent::Wheel {
+            dx: 0.0,
+            dy: -300.0,
+            lines: false,
+            x: 100.0,
+            y: 100.0,
+            modifiers: Modifiers::default(),
+        },
+    );
+    wait_title(engine, view, "scrolled");
+    engine.close_view(view);
+}
+
+#[test]
+fn servo_renderiza_y_recibe_entrada() {
+    let size = PixelSize {
+        width: 320,
+        height: 240,
+    };
+    let mut engine = ServoEngine::new_headless(size, Box::new(NoopWaker)).unwrap();
+    check_render(&mut engine);
+    check_click_and_typing(&mut engine);
+    check_wheel(&mut engine);
 }

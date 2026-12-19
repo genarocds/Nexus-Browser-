@@ -8,7 +8,14 @@ license.workspace = true
 # Desactivada por defecto: compilar Servo tarda mucho y necesita clang.
 # Actívala con: cargo test -p nexus-engine-servo --features servo
 default = []
-servo = ["dep:servo", "dep:dpi", "dep:url"]
+servo = [
+    "dep:servo",
+    "dep:dpi",
+    "dep:url",
+    "dep:euclid",
+    "dep:rustls",
+    "dep:raw-window-handle",
+]
 
 [dependencies]
 nexus-core = { path = "../nexus-core" }
@@ -16,3 +23,6 @@ nexus-engine = { path = "../nexus-engine" }
 servo = { version = "=0.9.0", optional = true }
 dpi = { version = "0.1", optional = true }
 url = { version = "2.5", optional = true }
+euclid = { version = "0.22", optional = true }
+rustls = { version = "0.23", optional = true }
+raw-window-handle = { version = "0.6", optional = true }

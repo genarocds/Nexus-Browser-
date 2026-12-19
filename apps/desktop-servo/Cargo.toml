@@ -1,0 +1,20 @@
+[package]
+name = "nexus-desktop-servo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shell de escritorio de Nexus con Servo (winit + OpenGL)."
+
+[[bin]]
+name = "nexus-servo"
+path = "src/main.rs"
+# Sin la feature no se compila el binario: así `cargo check --workspace` no compila Servo.
+required-features = ["servo"]
+
+[features]
+servo = ["nexus-engine-servo/servo"]
+
+[dependencies]
+nexus-engine = { path = "../../crates/nexus-engine" }
+nexus-engine-servo = { path = "../../crates/nexus-engine-servo" }
+winit = "0.30"

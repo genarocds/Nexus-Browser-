@@ -21,8 +21,9 @@ cargo check --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo test -p nexus-engine-servo --features servo   # si tocaste el motor
+cargo test -p nexus-desktop-servo --features servo     # si tocaste el navegador
 cargo clippy -p nexus-engine-servo -p nexus-desktop-servo \
-  --features nexus-engine-servo/servo,nexus-desktop-servo/servo --all-targets
+  --features nexus-engine-servo/servo,nexus-desktop-servo/servo --all-targets -- -D warnings
 ```
 
 ## Datos útiles
@@ -38,3 +39,14 @@ cargo clippy -p nexus-engine-servo -p nexus-desktop-servo \
   función `#[test]` que reutiliza el motor.
 - Antes de mandar clics en pruebas, esperar un cuadro pintado después de la carga.
 - Convención de la rueda: `dy` positivo = subir (igual que winit y Servo).
+- La lógica del navegador vive en `apps/desktop-servo/src/lib.rs` (`BrowserCore<E: WebEngine>`),
+  sin winit ni Servo. `main.rs` solo maneja la ventana. Probar la lógica allí.
+- La interfaz es `apps/desktop-servo/chrome/chrome.html`, servida en `https://nexus.internal`.
+  Servo 0.9 **no dibuja SVG en línea**: usar texto o CSS para los íconos.
+- Mensajes interfaz → núcleo: `fetch("/ipc?m=<json>")`; núcleo → interfaz: `nexus.update(...)`.
+  Solo la vista privilegiada puede usar `nexus.internal`.
+- `--screenshot` espera a que la interfaz confirme con `state_applied`; si no, la foto sale sin pestañas.
+- CI (`.github/workflows/servo.yml`) corre en Windows y Linux en cada push a `feature/**`.
+  El runner de Windows es una VM sin GPU: `SoftwareRenderingContext` y la ventana fallan allí
+  con `RequiredExtensionUnavailable`. Ver `docs/WINDOWS_VALIDATION.md`.
+- No agregar al CI descargas de binarios de terceros sin aprobación del dueño.

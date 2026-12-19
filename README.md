@@ -4,42 +4,57 @@ Navegador web escrito en Rust con **Servo** como motor de renderizado.
 Objetivo: Windows 11 y Linux, luego Android. Interfaz oscura premium, AdBlock,
 privacidad, pestañas, descargas y bóveda de contraseñas cifrada.
 
+![Nexus con Servo en Linux: tres pestañas, barra de direcciones y página](docs/img/servo-browser-linux.png)
+
 ## Estado actual (honesto)
 
-- **Motor Servo 0.9**: integrado en `crates/nexus-engine-servo`. Pruebas reales en Linux:
-  renderizado (píxeles), clic, escritura en un campo y scroll con la rueda.
-- **Shell de escritorio con Servo** (`apps/desktop-servo`, binario `nexus-servo`): ventana
-  winit + OpenGL que muestra páginas con Servo y reenvía ratón, rueda y teclado.
-  Todavía **sin barra de direcciones ni pestañas**: la URL se pasa por la línea de comandos.
-- **Prototipo de escritorio** (`apps/desktop`): Tauri con el WebView del sistema
-  (WebKitGTK / WebView2). **No usa Servo.** Tiene barra de URL, navegación e
-  historial con búsqueda de texto completo. Se reemplazará por el shell de Servo.
-- AdBlock, privacidad, descargas y bóveda: esqueletos, aún sin implementar.
+| Parte | Estado |
+|---|---|
+| Navegador con Servo (`apps/desktop-servo`, binario `nexus-servo`) | ✅ **Linux**: ventana, interfaz renderizada por Servo, pestañas, navegación, historial |
+| Windows | 🟡 Servo **compila** con MSVC. Renderizado **no verificado** (el runner de CI no tiene GPU). Ver `docs/WINDOWS_VALIDATION.md` |
+| Prototipo Tauri (`apps/desktop`) | Usa el WebView del sistema, **no Servo**. Se mantiene hasta reemplazarlo |
+| Android, AdBlock, privacidad, descargas, bóveda | Pendientes (esqueletos) |
 
-![Nexus con Servo en Linux](docs/img/servo-shell-linux.png)
+Lo que ya hace el navegador con Servo:
 
-Ver `docs/ROADMAP.md` y `docs/SERVO_INTEGRATION_RESEARCH.md`.
+- La interfaz (pestañas + barra) es HTML/CSS renderizado **por Servo** en su propia vista,
+  compuesta con la página usando `OffscreenRenderingContext`.
+- Barra de direcciones: escribe una dirección o una búsqueda (DuckDuckGo).
+- Atrás, adelante, recargar, indicador de carga e indicador de seguridad (HTTPS / HTTP / local).
+- Pestañas: crear, cerrar, cambiar, pestaña activa resaltada, historial propio por pestaña.
+- Historial en SQLite con búsqueda de texto completo (se guardan URL y título).
+- Diseño responsivo y HiDPI.
+
+Atajos: `Ctrl+T` pestaña nueva · `Ctrl+W` cerrar · `Ctrl+Tab` / `Ctrl+Shift+Tab` cambiar ·
+`Ctrl+L` barra · `Alt+←` / `Alt+→` · `F5` / `Ctrl+R`.
+
+Falta todavía: sugerencias del historial en la barra, menú contextual, diálogos (`alert`),
+listas `<select>`, IME, copiar/pegar, forma del cursor.
 
 ## Requisitos
 
-- Rust ≥ 1.88 (probado con 1.97).
-- Linux: `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev` (prototipo Tauri) y `clang` (Servo).
-- Windows: Visual Studio 2022 Build Tools (MSVC v143, Windows SDK ≥ 10.0.19041, ATL). Aún sin verificar.
+- Rust ≥ 1.88 (probado con 1.97 en Linux y 1.100 en Windows).
+- Linux: `clang`, `libxkbcommon-x11-0`, Mesa/OpenGL. Para el prototipo Tauri además
+  `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev`.
+- Windows: Visual Studio Build Tools con MSVC (C++), Windows SDK. CI usa VS 2026 + clang 20.
 
 ## Comandos
 
 ```bash
-cargo check --workspace                       # rápido, sin compilar Servo
+cargo check --workspace                       # rápido, no compila Servo
 cargo test --workspace
-cargo run -p nexus-desktop                    # prototipo Tauri
 
-# Motor Servo (primera vez ~10 min; descarga SpiderMonkey precompilado)
-cargo test -p nexus-engine-servo --features servo
-
-# Navegador con Servo (atajos: Alt+← / Alt+→, F5 o Ctrl+R)
+# Navegador con Servo (primera compilación ~10 min; SpiderMonkey viene precompilado)
 cargo run -p nexus-desktop-servo --features servo -- https://servo.org
-cargo run -p nexus-desktop-servo --features servo -- URL --screenshot captura.png
+cargo run -p nexus-desktop-servo --features servo -- URL1 URL2 --screenshot ventana.png
+cargo test -p nexus-engine-servo -p nexus-desktop-servo \
+  --features nexus-engine-servo/servo,nexus-desktop-servo/servo
+
+cargo run -p nexus-desktop                    # prototipo Tauri (no es Servo)
 ```
+
+Documentación: `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`,
+`docs/SERVO_INTEGRATION_RESEARCH.md`, `docs/WINDOWS_VALIDATION.md`.
 
 ## Licencia
 

@@ -8,6 +8,10 @@
 //! - interfaz → núcleo: `fetch("/ipc?m=<json>")`, que llega como `EngineEvent::Message`;
 //! - núcleo → interfaz: `nexus.update(<estado>)` con `evaluate_script`.
 
+// `surfman` solo lo usa el binario (declare_surfman! en main.rs).
+#[cfg(windows)]
+use surfman as _;
+
 use nexus_core::{normalize_input, Result, TabId};
 use nexus_engine::{EngineEvent, InputEvent, PixelSize, Rect, ViewId, WebEngine, INTERNAL_ORIGIN};
 use nexus_storage::History;

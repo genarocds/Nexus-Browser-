@@ -112,6 +112,11 @@ Rules:
 Wheel sign convention: positive `dy` scrolls up, the same as winit and Servo.
 The shell has no `servo` dependency: only `nexus-engine` + `nexus-engine-servo`.
 
+### Finding: inline SVG
+
+Servo 0.9 did not draw inline `<svg>` icons in the chrome page (verified on Linux).
+The chrome uses text glyphs and CSS shapes instead.
+
 ## Compatibility findings
 
 1. **SQLite conflict (fixed).** `servo-net 0.9` uses `rusqlite 0.38`. Only one
@@ -183,12 +188,16 @@ The shell has no `servo` dependency: only `nexus-engine` + `nexus-engine-servo`.
    Forwards resize, HiDPI, mouse, wheel and keyboard. Verified 2026-12-19 under Xvfb + Mesa
    (screenshot: `docs/img/servo-shell-linux.png`). Input verified by `tests/headless.rs`
    (click into an `<input>`, typing, Backspace, wheel scroll).
-4. ⏭ Browser chrome as a second Servo `WebView` (reuse `apps/desktop/ui/index.html`),
+4. ✅ (2026-12-19) Browser chrome as a second Servo `WebView` (reuse `apps/desktop/ui/index.html`),
    composited with `OffscreenRenderingContext`. Chrome ↔ Rust messages through a
    custom protocol or `evaluate_javascript`.
-5. Hook history (`nexus-storage`) to `EngineEvent::UrlChanged` and `TitleChanged`.
-6. Tabs (`nexus-tabs`) = several `ViewId`s on the same engine.
-7. CI: Linux job with `--features servo`, then a Windows job.
-8. Windows 11 verification. Then Android JNI shell.
+   Chrome ↔ Rust uses an intercepted internal host (`https://nexus.internal`) and
+   `fetch("/ipc?m=...")`, not a custom protocol. Verified on Linux (screenshot:
+   `docs/img/servo-browser-linux.png`).
+5. ✅ History hooked to `UrlChanged` / `TitleChanged`.
+6. ✅ Tabs (`nexus-tabs`) = several `ViewId`s on the same engine.
+7. ✅ CI: Linux and Windows jobs (`.github/workflows/servo.yml`).
+8. 🟡 Windows: compiles with MSVC; rendering not verified (see `WINDOWS_VALIDATION.md`).
+   Then Android JNI shell.
 9. Only then: AdBlock (`load_web_resource`), privacy, downloads, vault.
 10. Retire the Tauri prototype once the Servo shell has feature parity.

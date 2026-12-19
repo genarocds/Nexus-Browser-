@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use nexus_engine::{
-    EngineEvent, InputEvent, Modifiers, MouseButton, PixelSize, ViewId, Waker, WebEngine,
+    EngineEvent, InputEvent, Modifiers, MouseButton, PixelSize, Rect, ViewId, Waker, WebEngine,
 };
 use nexus_engine_servo::ServoEngine;
 
@@ -19,6 +19,13 @@ impl Waker for NoopWaker {
     }
     fn wake(&self) {}
 }
+
+const RECT: Rect = Rect {
+    x: 0,
+    y: 0,
+    width: 320,
+    height: 240,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -83,7 +90,7 @@ fn key(engine: &mut ServoEngine, view: ViewId, k: &str, code: &str) {
 
 fn check_render(engine: &mut ServoEngine) {
     let html = "data:text/html,<title>Nexus</title><body style='margin:0;background:rgb(255,0,0)'>";
-    let view = engine.create_view(html).unwrap();
+    let view = engine.create_view(html, RECT).unwrap();
     let events = spin_until(engine, |e| matches!(e, EngineEvent::LoadFinished { .. }));
     assert!(events
         .iter()
@@ -122,7 +129,7 @@ fn check_click_and_typing(engine: &mut ServoEngine) {
         <input id=i style='position:absolute;inset:0;width:100%;height:100%;font-size:40px' \
         oninput='document.title=\"t:\"+this.value'>"
     );
-    let view = engine.create_view(&html).unwrap();
+    let view = engine.create_view(&html, RECT).unwrap();
     load_and_wait_frame(engine);
 
     engine.handle_input(view, InputEvent::MouseMove { x: 100.0, y: 100.0 });
@@ -151,7 +158,7 @@ fn check_wheel(engine: &mut ServoEngine) {
         "data:text/html,<title>0</title><body style='margin:0;height:5000px' {READY}>\
         <script>addEventListener('scroll',()=>document.title='scrolled')</script>"
     );
-    let view = engine.create_view(&html).unwrap();
+    let view = engine.create_view(&html, RECT).unwrap();
     load_and_wait_frame(engine);
     engine.handle_input(view, InputEvent::MouseMove { x: 100.0, y: 100.0 });
     // dy negativo = bajar (convención de Servo y winit).

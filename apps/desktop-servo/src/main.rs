@@ -1,22 +1,23 @@
-//! Nexus Browser — shell de escritorio con Servo.
+//! Nexus Browser — ventana de escritorio con Servo.
 //!
-//! Una ventana winit, un `ServoEngine` y una vista. Reenvía tamaño, ratón,
-//! rueda y teclado. Todavía no tiene barra de direcciones (fase siguiente).
+//! Conecta winit con `BrowserCore<ServoEngine>`. La interfaz (pestañas y barra)
+//! y las páginas las renderiza Servo; aquí solo se maneja la ventana.
 //!
 //! Uso:
-//!   nexus-servo [URL] [--screenshot ARCHIVO.png]
+//!   nexus-servo [URL...] [--screenshot ARCHIVO.png] [--no-history]
 //!
-//! Atajos: Alt+← atrás, Alt+→ adelante, F5 / Ctrl+R recargar.
-//! Con `--screenshot` guarda una captura al terminar de cargar y se cierra.
+//! Cada URL se abre en su propia pestaña (la última queda activa).
+//!
+//! Atajos: Ctrl+T pestaña nueva · Ctrl+W cerrar · Ctrl+Tab / Ctrl+Shift+Tab cambiar ·
+//! Ctrl+L barra de direcciones · Alt+← / Alt+→ · F5 / Ctrl+R recargar.
+//! Con `--screenshot` guarda la ventana completa al terminar de cargar y se cierra.
 
-use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
 
-use nexus_engine::{
-    EngineEvent, InputEvent, Modifiers, MouseButton, PixelSize, ViewId, Waker, WebEngine,
-};
+use nexus_desktop_servo::BrowserCore;
+use nexus_engine::{InputEvent, Modifiers, MouseButton, PixelSize, Waker, WebEngine};
 use nexus_engine_servo::ServoEngine;
+use nexus_storage::History;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
@@ -26,7 +27,7 @@ use winit::window::{Window, WindowId};
 
 const DEFAULT_URL: &str = "https://servo.org";
 
-/// Evento que manda el waker para que el hilo principal llame a `spin()`.
+/// Evento que manda el waker para que el hilo principal procese a Servo.
 #[derive(Debug)]
 struct Wake;
 
@@ -43,39 +44,43 @@ impl Waker for WinitWaker {
 }
 
 struct Args {
-    url: String,
+    urls: Vec<String>,
     screenshot: Option<PathBuf>,
+    history: bool,
 }
 
 fn parse_args() -> Args {
-    let mut url = DEFAULT_URL.to_string();
-    let mut screenshot = None;
+    let mut args = Args {
+        urls: Vec::new(),
+        screenshot: None,
+        history: true,
+    };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
-        if arg == "--screenshot" {
-            screenshot = it.next().map(PathBuf::from);
-        } else {
-            url = arg;
+        match arg.as_str() {
+            "--screenshot" => args.screenshot = it.next().map(PathBuf::from),
+            "--no-history" => args.history = false,
+            _ => args.urls.push(arg),
         }
     }
-    Args { url, screenshot }
+    if args.urls.is_empty() {
+        args.urls.push(DEFAULT_URL.to_string());
+    }
+    args
 }
 
-struct Browser {
-    window: Window,
-    engine: ServoEngine,
-    view: ViewId,
-    cursor: (f32, f32),
-    modifiers: Modifiers,
-    screenshot: Option<PathBuf>,
-    /// Se llena cuando termina de guardarse la captura.
-    screenshot_done: Rc<RefCell<Option<Result<(), String>>>>,
-}
-
-enum App {
-    Starting { waker: WinitWaker, args: Args },
-    Running(Box<Browser>),
-    Failed,
+/// Abre el historial en la carpeta de datos del usuario
+/// (`%APPDATA%\Nexus` en Windows, `~/.local/share/nexus` en Linux).
+fn open_history() -> Option<History> {
+    let dir = dirs::data_dir()?.join(if cfg!(windows) { "Nexus" } else { "nexus" });
+    std::fs::create_dir_all(&dir).ok()?;
+    match History::open(dir.join("history.db")) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            eprintln!("[nexus] no se pudo abrir el historial: {e}");
+            None
+        }
+    }
 }
 
 fn pixel_size(size: PhysicalSize<u32>) -> PixelSize {
@@ -127,70 +132,88 @@ fn to_button(b: winit::event::MouseButton) -> MouseButton {
     }
 }
 
+struct Browser {
+    window: Window,
+    core: BrowserCore<ServoEngine>,
+    cursor: (f32, f32),
+    modifiers: Modifiers,
+    screenshot: Option<PathBuf>,
+    /// Cuadros pintados desde que todo terminó de cargar (para la captura).
+    settled_frames: u32,
+}
+
+enum App {
+    Starting { waker: WinitWaker, args: Args },
+    Running(Box<Browser>),
+    Failed,
+}
+
 impl Browser {
     fn start(event_loop: &ActiveEventLoop, waker: WinitWaker, args: Args) -> Result<Self, String> {
         let attrs = Window::default_attributes()
             .with_title("Nexus Browser")
-            .with_inner_size(LogicalSize::new(1200.0, 800.0));
+            .with_inner_size(LogicalSize::new(1280.0, 820.0))
+            .with_min_inner_size(LogicalSize::new(420.0, 300.0));
         let window = event_loop.create_window(attrs).map_err(|e| e.to_string())?;
-        let mut engine = ServoEngine::new_for_window(
-            event_loop,
-            &window,
-            pixel_size(window.inner_size()),
-            window.scale_factor() as f32,
-            Box::new(waker),
-        )
-        .map_err(|e| e.to_string())?;
-        let view = engine.create_view(&args.url).map_err(|e| e.to_string())?;
+        let size = pixel_size(window.inner_size());
+        let scale = window.scale_factor() as f32;
+        let engine = ServoEngine::new_for_window(event_loop, &window, size, scale, Box::new(waker))
+            .map_err(|e| e.to_string())?;
+        let history = if args.history { open_history() } else { None };
+        let mut core = BrowserCore::new(engine, history, size, scale, &args.urls[0])
+            .map_err(|e| e.to_string())?;
+        for url in &args.urls[1..] {
+            core.open_tab(url).map_err(|e| e.to_string())?;
+        }
         Ok(Self {
             window,
-            engine,
-            view,
+            core,
             cursor: (0.0, 0.0),
             modifiers: Modifiers::default(),
             screenshot: args.screenshot,
-            screenshot_done: Rc::default(),
+            settled_frames: 0,
         })
     }
 
-    /// Procesa lo que el motor tenga pendiente. Devuelve `false` para salir.
+    /// Procesa lo pendiente del motor. Devuelve `false` para salir.
     fn pump(&mut self) -> bool {
-        self.engine.spin();
-        for event in self.engine.drain_events() {
-            match event {
-                EngineEvent::FrameReady { .. } => self.window.request_redraw(),
-                EngineEvent::TitleChanged { title, .. } => {
-                    let title = title.filter(|t| !t.trim().is_empty());
-                    self.window.set_title(&match title {
-                        Some(t) => format!("{t} — Nexus Browser"),
-                        None => "Nexus Browser".into(),
-                    });
+        match self.core.process() {
+            Ok(update) => {
+                if let Some(title) = update.window_title {
+                    self.window.set_title(&title);
                 }
-                EngineEvent::UrlChanged { url, .. } => eprintln!("[nexus] url: {url}"),
-                EngineEvent::LoadFinished { view } => {
-                    eprintln!("[nexus] carga terminada");
-                    if let Some(path) = self.screenshot.take() {
-                        let slot = self.screenshot_done.clone();
-                        let shown = path.display().to_string();
-                        let res = self.engine.save_screenshot(view, path, move |r| {
-                            *slot.borrow_mut() = Some(r.map_err(|e| e.to_string()));
-                        });
-                        if let Err(e) = res {
-                            eprintln!("[nexus] no se pudo pedir la captura: {e}");
-                            return false;
-                        }
-                        eprintln!("[nexus] guardando captura en {shown}");
-                    }
+                if update.redraw {
+                    self.window.request_redraw();
                 }
-                EngineEvent::LoadStarted { .. } => {}
+                true
+            }
+            Err(e) => {
+                eprintln!("[nexus] error: {e}");
+                true
             }
         }
-        if let Some(result) = self.screenshot_done.borrow_mut().take() {
-            match result {
-                Ok(()) => eprintln!("[nexus] captura guardada"),
-                Err(e) => eprintln!("[nexus] error en la captura: {e}"),
+    }
+
+    fn all_loaded(&self) -> bool {
+        self.core.chrome_synced() && self.core.tabs().tabs().iter().all(|t| !t.loading)
+    }
+
+    fn redraw(&mut self) -> bool {
+        self.core.engine_mut().present();
+        if self.screenshot.is_some() && self.all_loaded() {
+            self.settled_frames += 1;
+            // Unos cuadros de margen para que la interfaz reciba su estado.
+            if self.settled_frames >= 3 {
+                let path = self.screenshot.take().expect("ruta de captura");
+                match self.core.engine_mut().capture_window(&path) {
+                    Ok(()) => eprintln!("[nexus] captura guardada en {}", path.display()),
+                    Err(e) => eprintln!("[nexus] error en la captura: {e}"),
+                }
+                return false;
             }
-            return false;
+            self.window.request_redraw();
+        } else if self.screenshot.is_some() {
+            self.settled_frames = 0;
         }
         true
     }
@@ -198,43 +221,72 @@ impl Browser {
     /// Atajos del navegador. Devuelve `true` si la tecla se consumió.
     fn shortcut(&mut self, key: &Key) -> bool {
         let m = self.modifiers;
-        match key {
-            Key::Named(NamedKey::ArrowLeft) if m.alt => self.engine.go_back(self.view),
-            Key::Named(NamedKey::ArrowRight) if m.alt => self.engine.go_forward(self.view),
-            Key::Named(NamedKey::F5) => self.engine.reload(self.view),
-            Key::Character(c) if m.ctrl && c.as_str() == "r" => self.engine.reload(self.view),
+        let result = match key {
+            Key::Named(NamedKey::ArrowLeft) if m.alt => {
+                self.core.go_back();
+                Ok(())
+            }
+            Key::Named(NamedKey::ArrowRight) if m.alt => {
+                self.core.go_forward();
+                Ok(())
+            }
+            Key::Named(NamedKey::F5) => {
+                self.core.reload();
+                Ok(())
+            }
+            Key::Named(NamedKey::Tab) if m.ctrl => {
+                self.core.cycle_tabs(m.shift);
+                Ok(())
+            }
+            Key::Character(c) if m.ctrl => match c.to_lowercase().as_str() {
+                "r" => {
+                    self.core.reload();
+                    Ok(())
+                }
+                "t" => self
+                    .core
+                    .open_tab("")
+                    .map(|_| self.core.focus_address_bar()),
+                "w" => self.core.close_active_tab(),
+                "l" => {
+                    self.core.focus_address_bar();
+                    Ok(())
+                }
+                _ => return false,
+            },
             _ => return false,
+        };
+        if let Err(e) = result {
+            eprintln!("[nexus] {e}");
         }
         true
     }
 
     fn window_event(&mut self, event: WindowEvent) -> bool {
-        let view = self.view;
         match event {
             WindowEvent::CloseRequested => return false,
-            WindowEvent::RedrawRequested => self.engine.present(),
-            WindowEvent::Resized(size) => self.engine.resize(view, pixel_size(size)),
+            WindowEvent::RedrawRequested => return self.redraw(),
+            WindowEvent::Resized(size) => {
+                self.core.resize(pixel_size(size));
+                self.window.request_redraw();
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                self.engine.set_scale_factor(view, scale_factor as f32)
+                self.core.set_scale_factor(scale_factor as f32);
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = to_modifiers(m.state()),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x as f32, position.y as f32);
                 let (x, y) = self.cursor;
-                self.engine
-                    .handle_input(view, InputEvent::MouseMove { x, y });
+                self.core.handle_input(InputEvent::MouseMove { x, y });
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let (x, y) = self.cursor;
-                self.engine.handle_input(
-                    view,
-                    InputEvent::MouseButton {
-                        button: to_button(button),
-                        pressed: state == ElementState::Pressed,
-                        x,
-                        y,
-                    },
-                );
+                self.core.handle_input(InputEvent::MouseButton {
+                    button: to_button(button),
+                    pressed: state == ElementState::Pressed,
+                    x,
+                    y,
+                });
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let (dx, dy, lines) = match delta {
@@ -242,34 +294,27 @@ impl Browser {
                     MouseScrollDelta::PixelDelta(p) => (p.x, p.y, false),
                 };
                 let (x, y) = self.cursor;
-                let modifiers = self.modifiers;
-                self.engine.handle_input(
-                    view,
-                    InputEvent::Wheel {
-                        dx,
-                        dy,
-                        lines,
-                        x,
-                        y,
-                        modifiers,
-                    },
-                );
+                self.core.handle_input(InputEvent::Wheel {
+                    dx,
+                    dy,
+                    lines,
+                    x,
+                    y,
+                    modifiers: self.modifiers,
+                });
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed;
                 if pressed && self.shortcut(&event.logical_key) {
                     return true;
                 }
-                self.engine.handle_input(
-                    view,
-                    InputEvent::Key {
-                        key: dom_key(&event.logical_key),
-                        code: dom_code(&event.physical_key),
-                        pressed,
-                        repeat: event.repeat,
-                        modifiers: self.modifiers,
-                    },
-                );
+                self.core.handle_input(InputEvent::Key {
+                    key: dom_key(&event.logical_key),
+                    code: dom_code(&event.physical_key),
+                    pressed,
+                    repeat: event.repeat,
+                    modifiers: self.modifiers,
+                });
             }
             _ => {}
         }

@@ -3,7 +3,10 @@ name = "nexus-desktop-servo"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Shell de escritorio de Nexus con Servo (winit + OpenGL)."
+description = "Navegador de escritorio de Nexus con Servo (winit + OpenGL)."
+
+[lib]
+path = "src/lib.rs"
 
 [[bin]]
 name = "nexus-servo"
@@ -15,6 +18,15 @@ required-features = ["servo"]
 servo = ["nexus-engine-servo/servo"]
 
 [dependencies]
+nexus-core = { path = "../../crates/nexus-core" }
 nexus-engine = { path = "../../crates/nexus-engine" }
 nexus-engine-servo = { path = "../../crates/nexus-engine-servo" }
+nexus-storage = { path = "../../crates/nexus-storage" }
+nexus-tabs = { path = "../../crates/nexus-tabs" }
+serde.workspace = true
+serde_json.workspace = true
 winit = "0.30"
+dirs = "6"
+
+[dev-dependencies]
+url.workspace = true

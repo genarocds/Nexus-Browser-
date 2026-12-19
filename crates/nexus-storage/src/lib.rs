@@ -122,6 +122,16 @@ impl History {
         Ok(())
     }
 
+    /// Actualiza solo el título (crea la entrada si no existía).
+    pub fn update_title(&self, url: &str, title: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO pages(url, title, last_visit) VALUES (?1, ?2, ?3)
+             ON CONFLICT(url) DO UPDATE SET title = excluded.title",
+            params![url, title.trim(), now()],
+        )?;
+        Ok(())
+    }
+
     /// Busca en URL, título y texto. Con la consulta vacía devuelve lo más reciente.
     pub fn search(&self, query: &str, limit: usize) -> rusqlite::Result<Vec<HistoryEntry>> {
         let Some(q) = fts_query(query) else {
@@ -233,6 +243,17 @@ mod tests {
     #[test]
     fn comillas_no_rompen_la_consulta() {
         assert!(sample().search("\"rust\" OR", 10).is_ok());
+    }
+
+    #[test]
+    fn actualizar_titulo_no_borra_el_texto() {
+        let h = sample();
+        h.update_title("https://www.rust-lang.org/", "Rust nuevo")
+            .unwrap();
+        let r = h.search("efficient", 10).unwrap();
+        assert_eq!(r[0].title, "Rust nuevo");
+        h.update_title("https://nuevo.example/", "Nueva").unwrap();
+        assert_eq!(h.search("nueva", 10).unwrap().len(), 1);
     }
 
     #[test]

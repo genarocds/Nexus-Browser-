@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><title>Nexus</title>
+<style>
+:root{
+  --bg:#0e1014; --tabs:#0a0c0f; --tab:#14171c; --tab-hover:#1a1e25; --tab-active:#1d2129;
+  --field:#0b0d11; --field-border:#262b35; --text:#e7e9ee; --muted:#8a91a0;
+  --accent:#5b8cff; --accent-2:#8b5bff; --ok:#3ecf8e; --warn:#f2a33a; --line:#1f232b;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--text);
+  font:13px/1.2 "Inter","Segoe UI",system-ui,-apple-system,sans-serif;overflow:hidden;user-select:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+/* Íconos con texto y CSS: Servo 0.9 no dibuja SVG en línea. */
+.glyph{font-size:18px;line-height:1;font-weight:400}
+.lock{position:relative;width:10px;height:8px;margin-top:5px;border-radius:2px;background:currentColor;display:inline-block}
+.lock::before{content:"";position:absolute;left:2px;top:-6px;width:6px;height:7px;border:2px solid currentColor;
+  border-bottom:0;border-radius:5px 5px 0 0;box-sizing:border-box}
+.warn{display:inline-grid;place-items:center;width:14px;height:14px;border-radius:50%;background:currentColor;
+  color:var(--bg);font:700 10px/1 sans-serif}
+.page{display:inline-block;width:10px;height:12px;border:2px solid currentColor;border-radius:2px;box-sizing:border-box}
+
+/* Pestañas */
+#tabbar{height:38px;display:flex;align-items:flex-end;gap:2px;padding:6px 8px 0;background:var(--tabs)}
+#tabs{display:flex;gap:2px;min-width:0;flex:0 1 auto;overflow:hidden}
+.tab{position:relative;display:flex;align-items:center;gap:8px;height:32px;padding:0 6px 0 12px;
+  width:220px;min-width:44px;flex:0 1 220px;border-radius:10px 10px 0 0;background:var(--tab);color:var(--muted)}
+.tab:hover{background:var(--tab-hover);color:var(--text)}
+.tab.active{background:var(--tab-active);color:var(--text)}
+.tab.active::before{content:"";position:absolute;left:10px;right:10px;top:0;height:2px;border-radius:2px;
+  background:linear-gradient(90deg,var(--accent),var(--accent-2))}
+.tab .label{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tab .icon{width:14px;height:14px;display:grid;place-items:center;flex:none}
+.spinner{width:12px;height:12px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--accent);
+  animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.tab .close{width:22px;height:22px;border-radius:6px;display:grid;place-items:center;color:var(--muted);flex:none}
+.tab .close:hover{background:#2a2f3a;color:var(--text)}
+.tab .close .glyph{font-size:15px}
+#new-tab{width:30px;height:30px;margin:0 0 1px 4px;border-radius:8px;display:grid;place-items:center;color:var(--muted);flex:none}
+#new-tab:hover{background:var(--tab-hover);color:var(--text)}
+
+/* Barra */
+#toolbar{height:46px;display:flex;align-items:center;gap:4px;padding:0 10px;
+  background:var(--tab-active);border-bottom:1px solid var(--line);position:relative}
+.nav{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;color:var(--text)}
+.nav:hover:not(:disabled){background:#2a2f3a}
+.nav:disabled{color:#4a505c;cursor:default}
+#field{flex:1;min-width:0;height:32px;margin-left:6px;display:flex;align-items:center;gap:8px;padding:0 12px;
+  border-radius:16px;background:var(--field);border:1px solid var(--field-border)}
+#field:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px rgba(91,140,255,.18)}
+#security{display:flex;align-items:center;gap:6px;color:var(--muted);flex:none}
+#security.secure{color:var(--ok)}
+#security.insecure{color:var(--warn)}
+#security .word{font-size:12px}
+#url{flex:1;min-width:0;height:100%;border:0;outline:0;background:none;color:var(--text);font:inherit;font-size:14px}
+#url::placeholder{color:#5d6472}
+#progress{position:absolute;left:0;bottom:-1px;height:2px;width:100%;overflow:hidden;opacity:0;transition:opacity .2s}
+#progress.on{opacity:1}
+#progress::after{content:"";position:absolute;top:0;left:-40%;width:40%;height:100%;
+  background:linear-gradient(90deg,transparent,var(--accent),var(--accent-2),transparent);animation:slide 1.1s ease-in-out infinite}
+@keyframes slide{to{left:100%}}
+
+/* Responsivo */
+@media (max-width:700px){ .tab{padding-left:8px} #security .word{display:none} }
+@media (max-width:480px){ .tab .label{display:none} .tab{justify-content:center;padding:0 4px} #forward{display:none} }
+</style></head>
+<body>
+<div id="tabbar">
+  <div id="tabs" role="tablist"></div>
+  <button id="new-tab" title="Pestaña nueva (Ctrl+T)" aria-label="Pestaña nueva">
+    <span class="glyph">+</span></button>
+</div>
+<div id="toolbar">
+  <button class="nav" id="back" title="Atrás (Alt+←)" aria-label="Atrás" disabled>
+    <span class="glyph">←</span></button>
+  <button class="nav" id="forward" title="Adelante (Alt+→)" aria-label="Adelante" disabled>
+    <span class="glyph">→</span></button>
+  <button class="nav" id="reload" title="Recargar (F5)" aria-label="Recargar">
+    <span class="glyph">↻</span></button>
+  <div id="field">
+    <span id="security" title=""></span>
+    <input id="url" placeholder="Busca o escribe una dirección" autocomplete="off" spellcheck="false" aria-label="Dirección">
+  </div>
+  <div id="progress"></div>
+</div>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var url = $('url'), tabsEl = $('tabs'), security = $('security'), progress = $('progress');
+  var editing = false;
+  var ICONS = {
+    secure: '<span class="lock"></span>',
+    insecure: '<span class="warn">!</span>',
+    local: '<span class="page"></span>',
+    close: '<span class="glyph">×</span>'
+  };
+  var WORDS = { secure: 'Segura', insecure: 'No segura', local: 'Local' };
+  var TIPS = { secure: 'Conexión cifrada (HTTPS)', insecure: 'Conexión sin cifrar (HTTP)', local: 'Página local' };
+
+  function send(msg) {
+    fetch('/ipc?m=' + encodeURIComponent(JSON.stringify(msg))).catch(function () {});
+  }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function shownUrl(u) { return u === 'about:blank' ? '' : u; }
+
+  function renderTabs(tabs) {
+    tabsEl.innerHTML = tabs.map(function (t) {
+      var icon = t.loading ? '<span class="spinner"></span>' : ICONS[t.security] || '';
+      var label = t.url === 'about:blank' && t.title === 'about:blank' ? 'Pestaña nueva' : t.title;
+      return '<div class="tab' + (t.active ? ' active' : '') + '" role="tab" aria-selected="' + t.active +
+        '" data-id="' + t.id + '" title="' + esc(t.title) + '">' +
+        '<span class="icon">' + icon + '</span><span class="label">' + esc(label) + '</span>' +
+        '<button class="close" data-close="' + t.id + '" aria-label="Cerrar pestaña">' + ICONS.close + '</button></div>';
+    }).join('');
+  }
+
+  window.nexus = {
+    update: function (s) {
+      renderTabs(s.tabs);
+      $('back').disabled = !s.can_back;
+      $('forward').disabled = !s.can_forward;
+      progress.className = s.loading ? 'on' : '';
+      var sec = s.security || 'local';
+      security.className = sec;
+      security.title = TIPS[sec];
+      security.innerHTML = ICONS[sec] + '<span class="word">' + WORDS[sec] + '</span>';
+      if (!editing) url.value = shownUrl(s.url);
+      document.body.dataset.tabs = String(s.tabs.length);
+      requestAnimationFrame(function () { send({ type: 'state_applied' }); });
+    },
+    focusAddress: function () { url.focus(); url.select(); }
+  };
+
+  tabsEl.addEventListener('mousedown', function (e) {
+    var close = e.target.closest('[data-close]');
+    if (close) { e.preventDefault(); send({ type: 'close_tab', id: +close.dataset.close }); return; }
+    var tab = e.target.closest('.tab');
+    if (tab) send({ type: 'switch_tab', id: +tab.dataset.id });
+  });
+  tabsEl.addEventListener('auxclick', function (e) {
+    var tab = e.target.closest('.tab');
+    if (tab && e.button === 1) send({ type: 'close_tab', id: +tab.dataset.id });
+  });
+  $('new-tab').addEventListener('click', function () { send({ type: 'new_tab' }); });
+  $('back').addEventListener('click', function () { send({ type: 'back' }); });
+  $('forward').addEventListener('click', function () { send({ type: 'forward' }); });
+  $('reload').addEventListener('click', function () { send({ type: 'reload' }); });
+
+  url.addEventListener('focus', function () { editing = true; url.select(); });
+  url.addEventListener('blur', function () { editing = false; });
+  url.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && url.value.trim()) {
+      send({ type: 'navigate', input: url.value });
+      editing = false;
+      url.blur();
+    } else if (e.key === 'Escape') {
+      editing = false;
+      url.blur();
+      send({ type: 'focus_content' });
+    }
+  });
+})();
+</script>
+</body></html>

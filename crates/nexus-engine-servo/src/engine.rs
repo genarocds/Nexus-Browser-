@@ -1,18 +1,23 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::str::FromStr;
 
+use euclid::default::{Point2D, Rect as GlRect, Size2D};
 use euclid::Scale;
+use http::header::{HeaderValue, CACHE_CONTROL, CONTENT_TYPE};
+use http::{HeaderMap, StatusCode};
 use nexus_core::{NexusError, Result};
 use nexus_engine::{
-    EngineEvent, InputEvent, Modifiers, MouseButton, PixelSize, ViewId, Waker, WebEngine,
+    EngineEvent, InputEvent, Modifiers, MouseButton, PixelSize, Rect, ViewId, Waker, WebEngine,
+    INTERNAL_HOST, IPC_PATH,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use servo::{
-    DevicePoint, EventLoopWaker, KeyboardEvent, LoadStatus, MouseButtonAction, MouseButtonEvent,
-    MouseMoveEvent, RenderingContext, Servo, ServoBuilder, SoftwareRenderingContext, WebView,
+    DeviceIntRect, DevicePoint, EventLoopWaker, KeyboardEvent, LoadStatus, MouseButtonAction,
+    MouseButtonEvent, MouseMoveEvent, OffscreenRenderingContext, RenderingContext, Servo,
+    ServoBuilder, SoftwareRenderingContext, WebResourceLoad, WebResourceResponse, WebView,
     WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 use url::Url;
@@ -29,15 +34,64 @@ impl EventLoopWaker for ServoWaker {
     }
 }
 
+/// Estado compartido entre el motor y los delegados de cada vista.
+#[derive(Default)]
+struct Shared {
+    events: RefCell<Vec<EngineEvent>>,
+    /// Recursos internos: ruta → (tipo MIME, contenido).
+    resources: RefCell<HashMap<String, (String, Vec<u8>)>>,
+    privileged: RefCell<HashSet<ViewId>>,
+}
+
 /// Recoge los avisos de Servo y los traduce a eventos de Nexus.
 struct Delegate {
     view: ViewId,
-    events: Rc<RefCell<Vec<EngineEvent>>>,
+    shared: Rc<Shared>,
 }
 
 impl Delegate {
     fn push(&self, event: EngineEvent) {
-        self.events.borrow_mut().push(event);
+        self.shared.events.borrow_mut().push(event);
+    }
+
+    /// Responde las peticiones a `INTERNAL_HOST`. Solo las vistas
+    /// privilegiadas pueden usarlas; al resto se les cancela la carga.
+    fn serve_internal(&self, load: WebResourceLoad, url: Url) {
+        let respond = |load: WebResourceLoad, status: StatusCode, mime: &str, body: Vec<u8>| {
+            let mut headers = HeaderMap::new();
+            if let Ok(v) = HeaderValue::from_str(mime) {
+                headers.insert(CONTENT_TYPE, v);
+            }
+            headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            let response = WebResourceResponse::new(url.clone())
+                .headers(headers)
+                .status_code(status);
+            let mut intercepted = load.intercept(response);
+            if !body.is_empty() {
+                intercepted.send_body_data(body);
+            }
+            intercepted.finish();
+        };
+
+        if !self.shared.privileged.borrow().contains(&self.view) {
+            respond(load, StatusCode::FORBIDDEN, "text/plain", Vec::new());
+            return;
+        }
+        if url.path() == IPC_PATH {
+            if let Some((_, m)) = url.query_pairs().find(|(k, _)| k == "m") {
+                self.push(EngineEvent::Message {
+                    view: self.view,
+                    message: m.into_owned(),
+                });
+            }
+            respond(load, StatusCode::NO_CONTENT, "text/plain", Vec::new());
+            return;
+        }
+        let found = self.shared.resources.borrow().get(url.path()).cloned();
+        match found {
+            Some((mime, body)) => respond(load, StatusCode::OK, &mime, body),
+            None => respond(load, StatusCode::NOT_FOUND, "text/plain", b"404".to_vec()),
+        }
     }
 }
 
@@ -63,38 +117,69 @@ impl WebViewDelegate for Delegate {
         }
     }
     fn notify_new_frame_ready(&self, webview: WebView) {
+        // Pinta en el contexto de esta vista; `present` lo compone en la ventana.
         webview.paint();
         self.push(EngineEvent::FrameReady { view: self.view });
     }
+    fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
+        let url = load.request().url.as_url().clone();
+        if url.host_str() == Some(INTERNAL_HOST) {
+            self.serve_internal(load, url);
+        }
+        // Si no se intercepta, Servo sigue con la carga normal al soltar `load`.
+    }
+}
+
+/// Dónde dibuja el motor.
+enum Surface {
+    /// Ventana real con OpenGL: cada vista dibuja en su propio contexto fuera
+    /// de pantalla y `present` las copia a la ventana en su rectángulo.
+    Window(Rc<WindowRenderingContext>),
+    /// Sin ventana (pruebas): todas las vistas comparten un contexto en memoria.
+    Software(Rc<SoftwareRenderingContext>),
+}
+
+struct View {
+    webview: WebView,
+    offscreen: Option<Rc<OffscreenRenderingContext>>,
+    rect: Rect,
+    visible: bool,
 }
 
 /// Una instancia de Servo con sus vistas. Solo puede haber una por proceso
 /// (Servo guarda sus opciones en un singleton) y vive en el hilo principal.
 pub struct ServoEngine {
     servo: Servo,
-    rendering_context: Rc<dyn RenderingContext>,
-    views: HashMap<ViewId, WebView>,
-    events: Rc<RefCell<Vec<EngineEvent>>>,
+    surface: Surface,
+    /// Ordenadas por id: se componen en orden de creación.
+    views: BTreeMap<ViewId, View>,
+    shared: Rc<Shared>,
     scale: f32,
     next_id: u64,
 }
 
+fn physical(size: PixelSize) -> dpi::PhysicalSize<u32> {
+    dpi::PhysicalSize::new(size.width.max(1), size.height.max(1))
+}
+
 impl ServoEngine {
-    fn new(rendering_context: Rc<dyn RenderingContext>, waker: Box<dyn Waker>) -> Result<Self> {
+    fn new(surface: Surface, waker: Box<dyn Waker>) -> Result<Self> {
         // Servo usa rustls para HTTPS y necesita un proveedor criptográfico.
         // Si ya hay uno instalado, `install_default` falla y no pasa nada.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        rendering_context
-            .make_current()
-            .map_err(|e| NexusError::Engine(format!("make_current: {e:?}")))?;
+        let made_current = match &surface {
+            Surface::Window(c) => c.make_current(),
+            Surface::Software(c) => c.make_current(),
+        };
+        made_current.map_err(|e| NexusError::Engine(format!("make_current: {e:?}")))?;
         let servo = ServoBuilder::default()
             .event_loop_waker(Box::new(ServoWaker(waker)))
             .build();
         Ok(Self {
             servo,
-            rendering_context,
-            views: HashMap::new(),
-            events: Rc::default(),
+            surface,
+            views: BTreeMap::new(),
+            shared: Rc::default(),
             scale: 1.0,
             next_id: 1,
         })
@@ -112,27 +197,27 @@ impl ServoEngine {
         let ctx = WindowRenderingContext::new(
             display.display_handle().map_err(|e| err(&e))?,
             window.window_handle().map_err(|e| err(&e))?,
-            dpi::PhysicalSize::new(size.width, size.height),
+            physical(size),
         )
         .map_err(|e| err(&e))?;
-        let mut engine = Self::new(Rc::new(ctx), waker)?;
+        let mut engine = Self::new(Surface::Window(Rc::new(ctx)), waker)?;
         engine.scale = scale;
         Ok(engine)
     }
 
     /// Motor sin ventana que dibuja en memoria (pruebas y capturas).
     pub fn new_headless(size: PixelSize, waker: Box<dyn Waker>) -> Result<Self> {
-        let ctx = SoftwareRenderingContext::new(dpi::PhysicalSize::new(size.width, size.height))
+        let ctx = SoftwareRenderingContext::new(physical(size))
             .map_err(|e| NexusError::Engine(format!("SoftwareRenderingContext: {e:?}")))?;
-        Self::new(Rc::new(ctx), waker)
+        Self::new(Surface::Software(Rc::new(ctx)), waker)
     }
 
     /// Acceso a la vista de Servo para pruebas de este crate.
     pub fn servo_view(&self, view: ViewId) -> Option<&WebView> {
-        self.views.get(&view)
+        self.views.get(&view).map(|v| &v.webview)
     }
 
-    /// Guarda una captura PNG de la vista. `done` se llama cuando termina
+    /// Guarda una captura PNG de una vista. `done` se llama cuando termina
     /// (hay que seguir llamando a `spin` mientras tanto).
     pub fn save_screenshot(
         &self,
@@ -140,7 +225,7 @@ impl ServoEngine {
         path: PathBuf,
         done: impl FnOnce(Result<()>) + 'static,
     ) -> Result<()> {
-        self.view(view)?.take_screenshot(None, move |shot| {
+        self.view(view)?.webview.take_screenshot(None, move |shot| {
             let result = shot
                 .map_err(|e| NexusError::Engine(format!("captura: {e:?}")))
                 .and_then(|img| {
@@ -152,15 +237,92 @@ impl ServoEngine {
         Ok(())
     }
 
-    fn view(&self, view: ViewId) -> Result<&WebView> {
+    /// Compone todas las vistas visibles y guarda la ventana completa en PNG.
+    /// Solo con ventana (en modo sin ventana no hay composición).
+    pub fn capture_window(&mut self, path: &std::path::Path) -> Result<()> {
+        let Surface::Window(window) = &self.surface else {
+            return Err(NexusError::Engine("captura de ventana sin ventana".into()));
+        };
+        let window = window.clone();
+        self.composite(&window);
+        let size = window.size();
+        let rect = DeviceIntRect::from_size(servo::DeviceIntSize::new(
+            size.width as i32,
+            size.height as i32,
+        ));
+        let image = window
+            .read_to_image(rect)
+            .ok_or_else(|| NexusError::Engine("no se pudo leer la ventana".into()))?;
+        window.present();
+        image
+            .save(path)
+            .map_err(|e| NexusError::Engine(format!("guardar captura: {e}")))
+    }
+
+    fn view(&self, view: ViewId) -> Result<&View> {
         self.views
             .get(&view)
             .ok_or_else(|| NexusError::Engine(format!("vista inexistente: {view:?}")))
     }
-}
 
-fn parse(url: &str) -> Result<Url> {
-    Url::parse(url).map_err(|_| NexusError::InvalidUrl(url.to_string()))
+    fn add_view(&mut self, url: &str, rect: Rect, privileged: bool) -> Result<ViewId> {
+        let url = Url::parse(url).map_err(|_| NexusError::InvalidUrl(url.to_string()))?;
+        let id = ViewId(self.next_id);
+        self.next_id += 1;
+        if privileged {
+            self.shared.privileged.borrow_mut().insert(id);
+        }
+        let delegate = Rc::new(Delegate {
+            view: id,
+            shared: self.shared.clone(),
+        });
+        let (ctx, offscreen): (Rc<dyn RenderingContext>, _) = match &self.surface {
+            Surface::Window(w) => {
+                let off = Rc::new(w.offscreen_context(physical(rect.size())));
+                (off.clone(), Some(off))
+            }
+            Surface::Software(s) => (s.clone(), None),
+        };
+        let webview = WebViewBuilder::new(&self.servo, ctx)
+            .url(url)
+            .hidpi_scale_factor(Scale::new(self.scale))
+            .delegate(delegate)
+            .build();
+        webview.resize(physical(rect.size()));
+        self.views.insert(
+            id,
+            View {
+                webview,
+                offscreen,
+                rect,
+                visible: true,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Copia cada vista visible (su contexto fuera de pantalla) a su
+    /// rectángulo en la ventana. OpenGL cuenta `y` desde abajo.
+    fn composite(&self, window: &WindowRenderingContext) {
+        window.prepare_for_rendering();
+        let gl = window.glow_gl_api();
+        let window_height = window.size().height as i32;
+        for view in self.views.values().filter(|v| v.visible) {
+            let Some(blit) = view
+                .offscreen
+                .as_ref()
+                .and_then(|o| o.render_to_parent_callback())
+            else {
+                continue;
+            };
+            let r = view.rect;
+            let target = GlRect::new(
+                Point2D::new(r.x, window_height - r.y - r.height as i32),
+                Size2D::new(r.width as i32, r.height as i32),
+            );
+            blit(&gl, target);
+        }
+    }
 }
 
 fn point(x: f32, y: f32) -> servo::WebViewPoint {
@@ -258,75 +420,134 @@ fn to_servo_input(event: InputEvent) -> servo::InputEvent {
 }
 
 impl WebEngine for ServoEngine {
-    fn create_view(&mut self, url: &str) -> Result<ViewId> {
-        let url = parse(url)?;
-        let id = ViewId(self.next_id);
-        self.next_id += 1;
-        let delegate = Rc::new(Delegate {
-            view: id,
-            events: self.events.clone(),
-        });
-        let webview = WebViewBuilder::new(&self.servo, self.rendering_context.clone())
-            .url(url)
-            .hidpi_scale_factor(Scale::new(self.scale))
-            .delegate(delegate)
-            .build();
-        self.views.insert(id, webview);
-        Ok(id)
+    fn create_view(&mut self, url: &str, rect: Rect) -> Result<ViewId> {
+        self.add_view(url, rect, false)
+    }
+
+    fn create_privileged_view(&mut self, url: &str, rect: Rect) -> Result<ViewId> {
+        self.add_view(url, rect, true)
     }
 
     fn close_view(&mut self, view: ViewId) {
         // Servo cierra la vista cuando se suelta el último `WebView`.
         self.views.remove(&view);
+        self.shared.privileged.borrow_mut().remove(&view);
+    }
+
+    fn register_internal_resource(&mut self, path: &str, mime: &str, body: Vec<u8>) {
+        self.shared
+            .resources
+            .borrow_mut()
+            .insert(path.to_string(), (mime.to_string(), body));
     }
 
     fn navigate(&mut self, view: ViewId, url: &str) -> Result<()> {
-        let url = parse(url)?;
-        self.view(view)?.load(url);
+        let url = Url::parse(url).map_err(|_| NexusError::InvalidUrl(url.to_string()))?;
+        self.view(view)?.webview.load(url);
         Ok(())
     }
 
     fn go_back(&mut self, view: ViewId) {
-        if let Some(v) = self.views.get(&view).filter(|v| v.can_go_back()) {
-            v.go_back(1);
+        if let Some(v) = self.views.get(&view).filter(|v| v.webview.can_go_back()) {
+            v.webview.go_back(1);
         }
     }
 
     fn go_forward(&mut self, view: ViewId) {
-        if let Some(v) = self.views.get(&view).filter(|v| v.can_go_forward()) {
-            v.go_forward(1);
+        if let Some(v) = self.views.get(&view).filter(|v| v.webview.can_go_forward()) {
+            v.webview.go_forward(1);
         }
     }
 
     fn reload(&mut self, view: ViewId) {
         if let Some(v) = self.views.get(&view) {
-            v.reload();
+            v.webview.reload();
         }
     }
 
-    fn resize(&mut self, view: ViewId, size: PixelSize) {
-        let size = dpi::PhysicalSize::new(size.width, size.height);
-        self.rendering_context.resize(size);
+    fn can_go_back(&self, view: ViewId) -> bool {
+        self.views
+            .get(&view)
+            .is_some_and(|v| v.webview.can_go_back())
+    }
+
+    fn can_go_forward(&self, view: ViewId) -> bool {
+        self.views
+            .get(&view)
+            .is_some_and(|v| v.webview.can_go_forward())
+    }
+
+    fn evaluate_script(&mut self, view: ViewId, script: &str) {
         if let Some(v) = self.views.get(&view) {
-            v.resize(size);
+            v.webview.evaluate_javascript(script, |_| {});
         }
     }
 
-    fn set_scale_factor(&mut self, view: ViewId, scale: f32) {
+    fn resize_surface(&mut self, size: PixelSize) {
+        match &self.surface {
+            Surface::Window(c) => c.resize(physical(size)),
+            Surface::Software(c) => c.resize(physical(size)),
+        }
+    }
+
+    fn set_view_rect(&mut self, view: ViewId, rect: Rect) {
+        if let Some(v) = self.views.get_mut(&view) {
+            let size_changed = v.rect.size() != rect.size();
+            v.rect = rect;
+            if size_changed {
+                if let Some(off) = &v.offscreen {
+                    off.resize(physical(rect.size()));
+                }
+                v.webview.resize(physical(rect.size()));
+            }
+        }
+    }
+
+    fn view_rect(&self, view: ViewId) -> Option<Rect> {
+        self.views.get(&view).map(|v| v.rect)
+    }
+
+    fn set_visible(&mut self, view: ViewId, visible: bool) {
+        if let Some(v) = self.views.get_mut(&view) {
+            if v.visible != visible {
+                v.visible = visible;
+                if visible {
+                    v.webview.show();
+                } else {
+                    v.webview.hide();
+                }
+            }
+        }
+    }
+
+    fn set_focus(&mut self, view: ViewId, focused: bool) {
+        if let Some(v) = self.views.get(&view) {
+            v.webview.set_focused(focused);
+        }
+    }
+
+    fn set_scale_factor(&mut self, scale: f32) {
         self.scale = scale;
-        if let Some(v) = self.views.get(&view) {
-            v.set_hidpi_scale_factor(Scale::new(scale));
+        for v in self.views.values() {
+            v.webview.set_hidpi_scale_factor(Scale::new(scale));
         }
     }
 
     fn handle_input(&mut self, view: ViewId, event: InputEvent) {
         if let Some(v) = self.views.get(&view) {
-            v.notify_input_event(to_servo_input(event));
+            v.webview.notify_input_event(to_servo_input(event));
         }
     }
 
     fn present(&mut self) {
-        self.rendering_context.present();
+        match &self.surface {
+            Surface::Window(w) => {
+                let w = w.clone();
+                self.composite(&w);
+                w.present();
+            }
+            Surface::Software(s) => s.present(),
+        }
     }
 
     fn spin(&mut self) {
@@ -334,6 +555,6 @@ impl WebEngine for ServoEngine {
     }
 
     fn drain_events(&mut self) -> Vec<EngineEvent> {
-        std::mem::take(&mut *self.events.borrow_mut())
+        std::mem::take(&mut *self.shared.events.borrow_mut())
     }
 }

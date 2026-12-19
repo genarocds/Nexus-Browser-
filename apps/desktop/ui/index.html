@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><title>Nexus</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{height:48px;display:flex;align-items:center;gap:6px;padding:0 8px;background:#1d1f23;font:14px system-ui,sans-serif}
+button{width:32px;height:32px;border:0;border-radius:6px;background:transparent;color:#ccc;font-size:16px;cursor:pointer}
+button:hover{background:#2e3137}
+input{flex:1;height:32px;border:1px solid #33363c;border-radius:16px;padding:0 14px;background:#2a2d32;color:#eee;outline:none}
+input:focus{border-color:#3b82f6}
+</style></head><body>
+<button id="back" title="Atrás">←</button>
+<button id="fwd" title="Adelante">→</button>
+<button id="reload" title="Recargar">↻</button>
+<input id="url" placeholder="Busca o escribe una dirección" autocomplete="off" spellcheck="false">
+<script>
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const url = document.getElementById('url');
+url.addEventListener('keydown', async e => {
+  if (e.key !== 'Enter') return;
+  try { url.value = await invoke('navigate', { input: url.value }); url.blur(); }
+  catch (err) { console.error(err); }
+});
+url.addEventListener('focus', () => url.select());
+document.getElementById('back').onclick = () => invoke('history', { action: 'back' });
+document.getElementById('fwd').onclick = () => invoke('history', { action: 'forward' });
+document.getElementById('reload').onclick = () => invoke('history', { action: 'reload' });
+listen('url-changed', e => { if (document.activeElement !== url) url.value = e.payload; });
+</script></body></html>

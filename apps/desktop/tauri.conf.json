@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Nexus Browser",
+  "version": "0.1.0",
+  "identifier": "com.grbmedia.nexus",
+  "build": { "frontendDist": "./ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": { "csp": null }
+  },
+  "bundle": { "active": true, "icon": ["icons/icon.png"] }
+}

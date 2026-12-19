@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "toolbar",
+  "description": "Solo la barra local puede llamar comandos; las páginas web no.",
+  "windows": ["main"],
+  "webviews": ["toolbar"],
+  "permissions": ["core:default"]
+}

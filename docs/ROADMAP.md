@@ -34,3 +34,15 @@ cerrado y basado en WebView2; no se usa su código). Se harán con Servo, despu�
 | Actualizaciones verificadas con SHA-256 (y firma) | Nuevo: actualizador | Desde la primera versión pública |
 | Restaurar la sesión al abrir | `nexus-storage` + `BrowserCore` | Guardar las pestañas abiertas en SQLite |
 | Marcadores | `nexus-storage` | Junto al historial |
+
+### Ideas tomadas de Obscura
+
+Obscura (`h4ckf0r0day/obscura`, Apache-2.0) es un navegador sin interfaz para agentes de IA,
+con V8 y su propio motor de renderizado. No usa Servo, así que no se usa su código; solo ideas.
+
+| Función | Encaja en | Notas |
+|---|---|---|
+| Bloqueo de rastreadores (analíticas, anuncios, telemetría, scripts de huella digital) | `nexus-adblock` + `nexus-privacy` | Con listas abiertas (EasyList, EasyPrivacy) sobre `load_web_resource` |
+| Protección contra huella digital (canvas, audio, GPU, pantalla, batería) | `nexus-privacy` | Para la privacidad del usuario, no para hacerse pasar por Chrome |
+| Benchmarks de carga y memoria en el CI | CI | Detectar si un cambio hace más lento a Nexus; páginas fijas en `tests/pages` |
+| Control por agentes (WebDriver / MCP) | Opcional | Servo trae soporte de WebDriver |

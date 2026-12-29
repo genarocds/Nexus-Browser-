@@ -11,7 +11,7 @@ Estado real a 2026-12-19. Servo es el motor obligatorio de producción.
 | 3 | Interfaz renderizada por Servo (pestañas, barra, carga, seguridad, tema oscuro) | ✅ Linux. Composición con `OffscreenRenderingContext` |
 | 4 | Pestañas (varias `WebView` en un solo Servo) | ✅ Crear, cerrar, cambiar, indicador activo, estado propio |
 | 5 | Historial conectado a eventos de Servo | ✅ URL y título |
-| 6 | Windows | 🟡 Con ANGLE: compila, renderiza y pasa todas las pruebas en CI (Windows Server 2025). Falta un Windows 11 real y decidir WGL o ANGLE |
+| 6 | Windows | ✅ Windows 11 real (Intel Iris Xe) con WGL; CI sin GPU con ANGLE. Pendiente: medir rendimiento en `--release` y probar ANGLE en el PC |
 | 7 | Sugerencias del historial en la barra, menú contextual, diálogos, `<select>`, IME | ⏭ Siguiente |
 | 8 | Android (JNI + SurfaceView) | Pendiente |
 | 9 | AdBlock EasyList (`load_web_resource`) | Pendiente |

@@ -11,7 +11,7 @@ privacidad, pestañas, descargas y bóveda de contraseñas cifrada.
 | Parte | Estado |
 |---|---|
 | Navegador con Servo (`apps/desktop-servo`, binario `nexus-servo`) | ✅ **Linux**: ventana, interfaz renderizada por Servo, pestañas, navegación, historial |
-| Windows | 🟡 Con la feature `angle` (ANGLE/Direct3D 11) **compila, renderiza y pasa todas las pruebas** en el CI (Windows Server 2025, sin GPU). Con WGL falla en ese equipo. **Falta probarlo en un Windows 11 real.** Ver `docs/WINDOWS_VALIDATION.md` |
+| Windows | ✅ **Windows 11 real** (Intel Iris Xe): pruebas y ventana pasan con WGL. En el CI sin GPU funciona con la feature `angle`. Ver `docs/WINDOWS_VALIDATION.md` |
 | Prototipo Tauri (`apps/desktop`) | Usa el WebView del sistema, **no Servo**. Se mantiene hasta reemplazarlo |
 | Android, AdBlock, privacidad, descargas, bóveda | Pendientes (esqueletos) |
 

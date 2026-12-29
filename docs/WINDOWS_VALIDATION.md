@@ -12,15 +12,31 @@ Fecha: 2026-12-19 · Rama: `feature/servo-engine-spike` · Servo `=0.9.0`
 | Navegador completo (`browser.rs`: interfaz, pestañas, historial, tamaño) | ❌ `RequiredExtensionUnavailable` | ✅ **pasa** |
 | `nexus-servo.exe` con ventana + captura | ❌ no inicia | ✅ **exit code 0, captura guardada** |
 | Workspace completo + prototipo Tauri | ✅ | ✅ |
-| **Windows 11 en un PC real con GPU** | ⚪ no probado | ⚪ no probado |
+| **Windows 11 Pro 23H2, Intel Iris Xe (PC real)** | ✅ **todo pasa** (pruebas + ventana con servo.org por HTTPS) | ⚪ no compiló: faltaba LLVM (`libclang`) |
 
 Todo esto se verificó en el CI (Windows Server 2025, VM sin GPU), ejecución
 `50523204876` del 2026-12-19. La imagen de la captura está en el artefacto
 `windows-evidence` de esa ejecución en GitHub.
 
-**Conclusión:** en Windows, Servo + Nexus renderizan y pasan todas las pruebas usando
-**ANGLE**. Falta confirmarlo en un PC con Windows 11 real, así que todavía no se declara
-soporte completo de Windows 11.
+**Conclusión:** Nexus funciona en **Windows 11 real** con **WGL** (el modo por defecto) en un
+PC con Intel Iris Xe, verificado el 2026-12-29. En máquinas sin `WGL_NV_DX_interop` (VM sin
+GPU, como el CI) funciona con **ANGLE**.
+
+## Prueba en un PC real con Windows 11 (2026-12-29)
+
+- Equipo: Windows 11 Pro 10.0.22631 (23H2), GPU **Intel Iris Xe** (driver 30.0.101.3111).
+- Herramientas: Rust 1.101.0 (`x86_64-pc-windows-msvc`), Visual Studio Build Tools 2022, Git 2.56.
+- Commit probado: `2635a18`. Script: `prueba-nexus.ps1` (WGL y ANGLE, con registros).
+
+| Paso | Resultado |
+|---|---|
+| `cargo test` con Servo (WGL) | ✅ 3 de lógica + `servo_renderiza_y_recibe_entrada` + `navegador_completo_con_servo` pasan (10.2 min, primera compilación) |
+| `nexus-servo.exe` con ventana | ✅ captura guardada |
+| Uso manual | ✅ servo.org carga por HTTPS, con candado "Segura", pestaña y título en la ventana. Se nota **algo lento** |
+| ANGLE | ❌ `mozangle`: `Unable to find libclang` (LLVM no estaba instalado) |
+
+La lentitud es esperable: la prueba usó una compilación **debug** (sin optimizar), y Servo es
+mucho más lento así. La siguiente comparación debe hacerse con `--release`.
 
 ## Entorno probado
 

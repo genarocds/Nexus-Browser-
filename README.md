@@ -23,13 +23,17 @@ Lo que ya hace el navegador con Servo:
 - Atrás, adelante, recargar, indicador de carga e indicador de seguridad (HTTPS / HTTP / local).
 - Pestañas: crear, cerrar, cambiar, pestaña activa resaltada, historial propio por pestaña.
 - Historial en SQLite con búsqueda de texto completo (se guardan URL y título).
+- **Sugerencias del historial** en la barra mientras escribes (sin importar acentos), con ↑ ↓ y Enter.
+- **Copiar, cortar y pegar** (Ctrl+C / Ctrl+X / Ctrl+V) en la barra y en las páginas.
+- **Cursor correcto**: mano sobre enlaces, barra de texto, cruz, etc., según la página.
 - Diseño responsivo y HiDPI.
 
 Atajos: `Ctrl+T` pestaña nueva · `Ctrl+W` cerrar · `Ctrl+Tab` / `Ctrl+Shift+Tab` cambiar ·
 `Ctrl+L` barra · `Alt+←` / `Alt+→` · `F5` / `Ctrl+R`.
 
-Falta todavía: sugerencias del historial en la barra, menú contextual, diálogos (`alert`),
-listas `<select>`, IME, copiar/pegar, forma del cursor.
+Falta todavía: menú contextual, diálogos (`alert`), listas `<select>` e IME.
+
+![Sugerencias del historial en la barra](docs/img/servo-suggestions-linux.png)
 
 ## Requisitos
 

@@ -7,7 +7,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use nexus_engine::{
-    EngineEvent, InputEvent, Modifiers, MouseButton, PixelSize, Rect, ViewId, Waker, WebEngine,
+    ClipboardAction, EngineEvent, InputEvent, Modifiers, MouseButton, PixelSize, Rect, ViewId,
+    Waker, WebEngine,
 };
 use nexus_engine_servo::ServoEngine;
 
@@ -86,6 +87,104 @@ fn key(engine: &mut ServoEngine, view: ViewId, k: &str, code: &str) {
         );
         engine.spin();
     }
+}
+
+/// Espera a que el título actual de la página sea `want` (mira el estado, no los eventos).
+fn wait_page_title(engine: &mut ServoEngine, view: ViewId, want: &str) {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        engine.spin();
+        engine.drain_events();
+        let title = engine.servo_view(view).and_then(|v| v.page_title());
+        if title.as_deref() == Some(want) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "título {want:?} no llegó; quedó {title:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn clipboard(engine: &mut ServoEngine, view: ViewId, action: ClipboardAction) {
+    engine.handle_input(view, InputEvent::Clipboard(action));
+    engine.spin();
+}
+
+fn check_clipboard(engine: &mut ServoEngine) {
+    // Copiar de #a, pegar en #b, cortar de #b y volver a pegar.
+    // El título muestra el contenido de #b.
+    let html = format!(
+        "data:text/html,<title>listo</title><body style='margin:0' {READY}>\
+        <input id=a value=hola><input id=b>\
+        <script>const a=document.getElementById('a'),b=document.getElementById('b');\
+        a.addEventListener('copy',()=>{{document.title='copiado';setTimeout(()=>b.focus())}});\
+        b.addEventListener('input',()=>document.title='b:'+b.value);\
+        addEventListener('load',()=>{{a.focus();a.select();}});\
+        </script>"
+    );
+    let view = engine.create_view(&html, RECT).unwrap();
+    engine.set_focus(view, true);
+    load_and_wait_frame(engine);
+    engine.evaluate_script(
+        view,
+        "document.getElementById('a').focus(); document.getElementById('a').select()",
+    );
+    clipboard(engine, view, ClipboardAction::Copy);
+    wait_page_title(engine, view, "copiado");
+    for _ in 0..50 {
+        engine.spin();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    clipboard(engine, view, ClipboardAction::Paste);
+    wait_page_title(engine, view, "b:hola");
+    engine.evaluate_script(view, "document.getElementById('b').select()");
+    for _ in 0..50 {
+        engine.spin();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    clipboard(engine, view, ClipboardAction::Cut);
+    wait_page_title(engine, view, "b:");
+    clipboard(engine, view, ClipboardAction::Paste);
+    wait_page_title(engine, view, "b:hola");
+    engine.close_view(view);
+}
+
+fn check_cursor(engine: &mut ServoEngine) {
+    // Al mover el ratón sobre la página, Servo informa el cursor y llega como
+    // `EngineEvent::CursorChanged`. Sin ventana (SoftwareRenderingContext) Servo 0.9
+    // solo informó `Default`, incluso con `cursor:crosshair`; la forma real se
+    // verifica con ventana (ver docs/ROADMAP.md).
+    let html = format!(
+        "data:text/html,<title>c</title><body style='margin:0' {READY}>\
+        <div style='height:200px;cursor:crosshair'>cruz</div>"
+    );
+    let view = engine.create_view(&html, RECT).unwrap();
+    load_and_wait_frame(engine);
+    let deadline = Instant::now() + TIMEOUT;
+    let mut step = 0.0;
+    loop {
+        engine.handle_input(
+            view,
+            InputEvent::MouseMove {
+                x: 50.0 + step,
+                y: 50.0,
+            },
+        );
+        step = 1.0 - step;
+        engine.spin();
+        let got = engine
+            .drain_events()
+            .into_iter()
+            .any(|e| matches!(e, EngineEvent::CursorChanged { view: v, .. } if v == view));
+        if got {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no llegó ningún CursorChanged");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.close_view(view);
 }
 
 fn check_render(engine: &mut ServoEngine) {
@@ -213,4 +312,6 @@ fn servo_renderiza_y_recibe_entrada() {
     check_render(&mut engine);
     check_click_and_typing(&mut engine);
     check_wheel(&mut engine);
+    check_clipboard(&mut engine);
+    check_cursor(&mut engine);
 }

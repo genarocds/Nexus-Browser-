@@ -10,8 +10,8 @@ use http::header::{HeaderValue, CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderMap, StatusCode};
 use nexus_core::{NexusError, Result};
 use nexus_engine::{
-    EngineEvent, InputEvent, Modifiers, MouseButton, PixelSize, Rect, ViewId, Waker, WebEngine,
-    INTERNAL_HOST, IPC_PATH,
+    ClipboardAction, Cursor, EngineEvent, InputEvent, Modifiers, MouseButton, PixelSize, Rect,
+    ViewId, Waker, WebEngine, INTERNAL_HOST, IPC_PATH,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use servo::{
@@ -120,6 +120,12 @@ impl WebViewDelegate for Delegate {
         // Pinta en el contexto de esta vista; `present` lo compone en la ventana.
         webview.paint();
         self.push(EngineEvent::FrameReady { view: self.view });
+    }
+    fn notify_cursor_changed(&self, _: WebView, cursor: servo::Cursor) {
+        self.push(EngineEvent::CursorChanged {
+            view: self.view,
+            cursor: to_cursor(cursor),
+        });
     }
     fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
         let url = load.request().url.as_url().clone();
@@ -307,7 +313,13 @@ impl ServoEngine {
         window.prepare_for_rendering();
         let gl = window.glow_gl_api();
         let window_height = window.size().height as i32;
-        for view in self.views.values().filter(|v| v.visible) {
+        // Primero las páginas y al final las vistas privilegiadas (la interfaz),
+        // para que su panel de sugerencias quede encima del contenido.
+        let privileged = self.shared.privileged.borrow();
+        let mut order: Vec<(&ViewId, &View)> =
+            self.views.iter().filter(|(_, v)| v.visible).collect();
+        order.sort_by_key(|(id, _)| privileged.contains(id));
+        for (_, view) in order {
             let Some(blit) = view
                 .offscreen
                 .as_ref()
@@ -339,6 +351,47 @@ fn wheel_delta(dx: f64, dy: f64, lines: bool) -> (f64, f64, WheelMode) {
         )
     } else {
         (dx, dy, WheelMode::DeltaPixel)
+    }
+}
+
+fn to_cursor(c: servo::Cursor) -> Cursor {
+    use servo::Cursor as S;
+    match c {
+        S::None => Cursor::None,
+        S::Default => Cursor::Default,
+        S::Pointer => Cursor::Pointer,
+        S::ContextMenu => Cursor::ContextMenu,
+        S::Help => Cursor::Help,
+        S::Progress => Cursor::Progress,
+        S::Wait => Cursor::Wait,
+        S::Cell => Cursor::Cell,
+        S::Crosshair => Cursor::Crosshair,
+        S::Text => Cursor::Text,
+        S::VerticalText => Cursor::VerticalText,
+        S::Alias => Cursor::Alias,
+        S::Copy => Cursor::Copy,
+        S::Move => Cursor::Move,
+        S::NoDrop => Cursor::NoDrop,
+        S::NotAllowed => Cursor::NotAllowed,
+        S::Grab => Cursor::Grab,
+        S::Grabbing => Cursor::Grabbing,
+        S::EResize => Cursor::EResize,
+        S::NResize => Cursor::NResize,
+        S::NeResize => Cursor::NeResize,
+        S::NwResize => Cursor::NwResize,
+        S::SResize => Cursor::SResize,
+        S::SeResize => Cursor::SeResize,
+        S::SwResize => Cursor::SwResize,
+        S::WResize => Cursor::WResize,
+        S::EwResize => Cursor::EwResize,
+        S::NsResize => Cursor::NsResize,
+        S::NeswResize => Cursor::NeswResize,
+        S::NwseResize => Cursor::NwseResize,
+        S::ColResize => Cursor::ColResize,
+        S::RowResize => Cursor::RowResize,
+        S::AllScroll => Cursor::AllScroll,
+        S::ZoomIn => Cursor::ZoomIn,
+        S::ZoomOut => Cursor::ZoomOut,
     }
 }
 
@@ -429,6 +482,11 @@ fn to_servo_input(event: InputEvent) -> servo::InputEvent {
                 false,
             ))
         }
+        InputEvent::Clipboard(action) => servo::InputEvent::EditingAction(match action {
+            ClipboardAction::Copy => servo::ClipboardAction::Copy,
+            ClipboardAction::Cut => servo::ClipboardAction::Cut,
+            ClipboardAction::Paste => servo::ClipboardAction::Paste,
+        }),
     }
 }
 
@@ -508,9 +566,10 @@ impl WebEngine for ServoEngine {
             let size_changed = v.rect.size() != rect.size();
             v.rect = rect;
             if size_changed {
-                if let Some(off) = &v.offscreen {
-                    off.resize(physical(rect.size()));
-                }
+                // Solo `webview.resize`: Servo redimensiona él mismo el contexto de la
+                // vista. Si lo redimensionáramos antes, Servo vería el tamaño ya
+                // cambiado, no actualizaría el viewport y la parte nueva quedaría
+                // sin pintar (painter.rs, `resize_rendering_context`).
                 v.webview.resize(physical(rect.size()));
             }
         }

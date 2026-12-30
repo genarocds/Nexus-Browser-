@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 
 use nexus_desktop_servo::BrowserCore;
-use nexus_engine::{InputEvent, Modifiers, MouseButton, PixelSize, Waker, WebEngine};
+use nexus_engine::{Cursor, InputEvent, Modifiers, MouseButton, PixelSize, Waker, WebEngine};
 use nexus_engine_servo::ServoEngine;
 use nexus_storage::History;
 use winit::application::ApplicationHandler;
@@ -23,7 +23,7 @@ use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorIcon, Window, WindowId};
 
 // Exporta los símbolos que piden la GPU dedicada en laptops Windows con dos GPU.
 #[cfg(windows)]
@@ -125,6 +125,47 @@ fn dom_code(code: &PhysicalKey) -> String {
     }
 }
 
+/// Forma de cursor de Nexus → cursor de winit. `None` (ocultar) no tiene icono.
+fn to_cursor_icon(c: Cursor) -> Option<CursorIcon> {
+    Some(match c {
+        Cursor::None => return None,
+        Cursor::Default => CursorIcon::Default,
+        Cursor::Pointer => CursorIcon::Pointer,
+        Cursor::ContextMenu => CursorIcon::ContextMenu,
+        Cursor::Help => CursorIcon::Help,
+        Cursor::Progress => CursorIcon::Progress,
+        Cursor::Wait => CursorIcon::Wait,
+        Cursor::Cell => CursorIcon::Cell,
+        Cursor::Crosshair => CursorIcon::Crosshair,
+        Cursor::Text => CursorIcon::Text,
+        Cursor::VerticalText => CursorIcon::VerticalText,
+        Cursor::Alias => CursorIcon::Alias,
+        Cursor::Copy => CursorIcon::Copy,
+        Cursor::Move => CursorIcon::Move,
+        Cursor::NoDrop => CursorIcon::NoDrop,
+        Cursor::NotAllowed => CursorIcon::NotAllowed,
+        Cursor::Grab => CursorIcon::Grab,
+        Cursor::Grabbing => CursorIcon::Grabbing,
+        Cursor::EResize => CursorIcon::EResize,
+        Cursor::NResize => CursorIcon::NResize,
+        Cursor::NeResize => CursorIcon::NeResize,
+        Cursor::NwResize => CursorIcon::NwResize,
+        Cursor::SResize => CursorIcon::SResize,
+        Cursor::SeResize => CursorIcon::SeResize,
+        Cursor::SwResize => CursorIcon::SwResize,
+        Cursor::WResize => CursorIcon::WResize,
+        Cursor::EwResize => CursorIcon::EwResize,
+        Cursor::NsResize => CursorIcon::NsResize,
+        Cursor::NeswResize => CursorIcon::NeswResize,
+        Cursor::NwseResize => CursorIcon::NwseResize,
+        Cursor::ColResize => CursorIcon::ColResize,
+        Cursor::RowResize => CursorIcon::RowResize,
+        Cursor::AllScroll => CursorIcon::AllScroll,
+        Cursor::ZoomIn => CursorIcon::ZoomIn,
+        Cursor::ZoomOut => CursorIcon::ZoomOut,
+    })
+}
+
 fn to_button(b: winit::event::MouseButton) -> MouseButton {
     match b {
         winit::event::MouseButton::Left => MouseButton::Left,
@@ -188,6 +229,18 @@ impl Browser {
                 }
                 if update.redraw {
                     self.window.request_redraw();
+                }
+                if let Some(cursor) = update.cursor {
+                    if std::env::var_os("NEXUS_DEBUG_CURSOR").is_some() {
+                        eprintln!("[nexus] cursor: {cursor:?}");
+                    }
+                    match to_cursor_icon(cursor) {
+                        Some(icon) => {
+                            self.window.set_cursor_visible(true);
+                            self.window.set_cursor(icon);
+                        }
+                        None => self.window.set_cursor_visible(false),
+                    }
                 }
                 true
             }

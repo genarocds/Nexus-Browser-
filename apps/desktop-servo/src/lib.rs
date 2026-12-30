@@ -13,7 +13,12 @@
 use surfman as _;
 
 use nexus_core::{normalize_input, Result, TabId};
-use nexus_engine::{EngineEvent, InputEvent, PixelSize, Rect, ViewId, WebEngine, INTERNAL_ORIGIN};
+use std::collections::HashMap;
+
+use nexus_engine::{
+    ClipboardAction, Cursor, EngineEvent, InputEvent, Modifiers, PixelSize, Rect, ViewId,
+    WebEngine, INTERNAL_ORIGIN,
+};
 use nexus_storage::History;
 use nexus_tabs::{Security, TabStrip};
 use serde::{Deserialize, Serialize};
@@ -25,6 +30,24 @@ pub const CHROME_PATH: &str = "/chrome.html";
 pub const CHROME_HEIGHT_CSS: f32 = 84.0;
 /// Página de las pestañas nuevas.
 pub const NEW_TAB_URL: &str = "about:blank";
+/// Altura máxima del panel de sugerencias, en píxeles CSS.
+pub const MAX_PANEL_CSS: f32 = 480.0;
+/// Cuántas sugerencias del historial se muestran.
+pub const SUGGESTION_LIMIT: usize = 6;
+
+/// Ctrl+C / Ctrl+X / Ctrl+V (o Cmd en Mac) → acción de portapapeles.
+/// Servo no copia ni pega solo con las teclas: hay que mandarle la acción.
+pub fn clipboard_shortcut(key: &str, m: Modifiers) -> Option<ClipboardAction> {
+    if !(m.ctrl || m.meta) || m.alt || m.shift {
+        return None;
+    }
+    match key.to_lowercase().as_str() {
+        "c" => Some(ClipboardAction::Copy),
+        "x" => Some(ClipboardAction::Cut),
+        "v" => Some(ClipboardAction::Paste),
+        _ => None,
+    }
+}
 
 /// Rectángulos de la interfaz y del contenido para un tamaño de ventana.
 pub fn layout(size: PixelSize, scale: f32) -> (Rect, Rect) {
@@ -64,6 +87,23 @@ pub enum ChromeMessage {
     FocusContent,
     /// La interfaz confirma que ya pintó el último estado recibido.
     StateApplied,
+    /// Pide sugerencias del historial para lo escrito en la barra.
+    Suggest {
+        query: String,
+    },
+    /// Altura (CSS) que necesita el panel de sugerencias; 0 = cerrado.
+    Panel {
+        height: f32,
+    },
+}
+
+/// Una sugerencia del historial para la barra de direcciones.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Suggestion {
+    pub url: String,
+    pub title: String,
+    /// Fragmento con las coincidencias entre los caracteres U+0002 y U+0003.
+    pub snippet: String,
 }
 
 /// Quién recibe el teclado.
@@ -79,6 +119,8 @@ pub struct Update {
     pub redraw: bool,
     /// Nuevo título de la ventana, si cambió.
     pub window_title: Option<String>,
+    /// Nueva forma del cursor, si cambió.
+    pub cursor: Option<Cursor>,
 }
 
 #[derive(Serialize)]
@@ -120,6 +162,13 @@ pub struct BrowserCore<E: WebEngine> {
     /// La interfaz ya muestra el último estado enviado.
     chrome_synced: bool,
     last_title: String,
+    /// Altura del panel de sugerencias (CSS). 0 = cerrado.
+    panel_css: f32,
+    suggestions: Vec<Suggestion>,
+    /// Vista bajo el puntero y el cursor que pidió cada vista.
+    hovered: Option<ViewId>,
+    cursors: HashMap<ViewId, Cursor>,
+    last_cursor: Cursor,
 }
 
 impl<E: WebEngine> BrowserCore<E> {
@@ -152,6 +201,11 @@ impl<E: WebEngine> BrowserCore<E> {
             dirty: true,
             chrome_synced: false,
             last_title: String::new(),
+            panel_css: 0.0,
+            suggestions: Vec::new(),
+            hovered: None,
+            cursors: HashMap::new(),
+            last_cursor: Cursor::Default,
         };
         core.open_tab(start)?;
         Ok(core)
@@ -184,6 +238,19 @@ impl<E: WebEngine> BrowserCore<E> {
 
     pub fn history(&self) -> Option<&History> {
         self.history.as_ref()
+    }
+
+    /// Últimas sugerencias enviadas a la interfaz.
+    pub fn suggestions(&self) -> &[Suggestion] {
+        &self.suggestions
+    }
+
+    /// Rectángulo actual de la interfaz (incluye el panel de sugerencias abierto).
+    pub fn chrome_rect(&self) -> Rect {
+        let (mut chrome, _) = layout(self.size, self.scale);
+        let extra = (self.panel_css * self.scale).round() as u32;
+        chrome.height = (chrome.height + extra).min(self.size.height);
+        chrome
     }
 
     pub fn keyboard_target(&self) -> KeyboardTarget {
@@ -224,6 +291,7 @@ impl<E: WebEngine> BrowserCore<E> {
     pub fn close_tab(&mut self, id: TabId) -> Result<()> {
         if let Some(view) = self.tabs.close(id) {
             self.engine.close_view(view);
+            self.cursors.remove(&view);
             if self.tabs.is_empty() {
                 self.open_tab("")?;
             }
@@ -316,7 +384,8 @@ impl<E: WebEngine> BrowserCore<E> {
 
     fn apply_layout(&mut self) {
         self.engine.resize_surface(self.size);
-        let (chrome_rect, content_rect) = layout(self.size, self.scale);
+        let (_, content_rect) = layout(self.size, self.scale);
+        let chrome_rect = self.chrome_rect();
         self.engine.set_view_rect(self.chrome, chrome_rect);
         let views: Vec<ViewId> = self.tabs.tabs().iter().map(|t| t.view).collect();
         for view in views {
@@ -327,7 +396,23 @@ impl<E: WebEngine> BrowserCore<E> {
     /// Envía la entrada a la vista que corresponde. El ratón va a la vista que
     /// está debajo del puntero; un clic además le da el teclado.
     pub fn handle_input(&mut self, event: InputEvent) {
-        let (chrome_rect, content_rect) = layout(self.size, self.scale);
+        // Ctrl+C/X/V: Servo necesita la acción de portapapeles, no la tecla.
+        let event = match event {
+            InputEvent::Key {
+                ref key,
+                pressed,
+                modifiers,
+                ..
+            } => match clipboard_shortcut(key, modifiers) {
+                Some(action) if pressed => InputEvent::Clipboard(action),
+                Some(_) => return,
+                None => event,
+            },
+            other => other,
+        };
+        // El panel de sugerencias abierto tapa la parte de arriba del contenido.
+        let (_, content_rect) = layout(self.size, self.scale);
+        let chrome_rect = self.chrome_rect();
         let target = match event.position() {
             Some((x, y)) if chrome_rect.contains(x, y) => {
                 Some((self.chrome, chrome_rect, KeyboardTarget::Chrome))
@@ -347,6 +432,9 @@ impl<E: WebEngine> BrowserCore<E> {
         let Some((view, rect, region)) = target else {
             return;
         };
+        if event.position().is_some() {
+            self.hovered = Some(view);
+        }
         if matches!(event, InputEvent::MouseButton { pressed: true, .. }) && region != self.keyboard
         {
             self.set_keyboard(region);
@@ -376,8 +464,40 @@ impl<E: WebEngine> BrowserCore<E> {
             ChromeMessage::SwitchTab { id } => self.switch_tab(TabId(id)),
             ChromeMessage::FocusContent => self.focus_content(),
             ChromeMessage::StateApplied => self.chrome_synced = true,
+            ChromeMessage::Suggest { query } => self.send_suggestions(&query),
+            ChromeMessage::Panel { height } => {
+                let height = if height.is_finite() {
+                    height.clamp(0.0, MAX_PANEL_CSS)
+                } else {
+                    0.0
+                };
+                if height != self.panel_css {
+                    self.panel_css = height;
+                    self.apply_layout();
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Busca en el historial y manda las sugerencias a la interfaz.
+    fn send_suggestions(&mut self, query: &str) {
+        self.suggestions = match &self.history {
+            Some(h) => h
+                .search(query, SUGGESTION_LIMIT)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| Suggestion {
+                    url: e.url,
+                    title: e.title,
+                    snippet: e.snippet,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let json = serde_json::to_string(&self.suggestions).expect("sugerencias serializables");
+        let script = format!("window.nexus && nexus.suggestions({json})");
+        self.engine.evaluate_script(self.chrome, &script);
     }
 
     fn record<T, Er: std::fmt::Display>(
@@ -421,7 +541,9 @@ impl<E: WebEngine> BrowserCore<E> {
                     tab.loading = false;
                 }
             }
-            EngineEvent::FrameReady { .. } | EngineEvent::Message { .. } => return,
+            EngineEvent::FrameReady { .. }
+            | EngineEvent::Message { .. }
+            | EngineEvent::CursorChanged { .. } => return,
         }
         self.dirty = true;
     }
@@ -435,6 +557,9 @@ impl<E: WebEngine> BrowserCore<E> {
             match event {
                 EngineEvent::FrameReady { .. } => update.redraw = true,
                 EngineEvent::Message { view, message } => self.handle_message(view, &message)?,
+                EngineEvent::CursorChanged { view, cursor } => {
+                    self.cursors.insert(view, cursor);
+                }
                 EngineEvent::LoadFinished { view } if view == self.chrome => {
                     self.chrome_ready = true;
                     self.dirty = true;
@@ -444,6 +569,14 @@ impl<E: WebEngine> BrowserCore<E> {
         }
         if self.dirty && self.chrome_ready {
             self.push_state();
+        }
+        let cursor = self
+            .hovered
+            .and_then(|v| self.cursors.get(&v).copied())
+            .unwrap_or_default();
+        if cursor != self.last_cursor {
+            self.last_cursor = cursor;
+            update.cursor = Some(cursor);
         }
         let title = self
             .tabs
@@ -518,6 +651,28 @@ mod tests {
     }
 
     #[test]
+    fn atajos_del_portapapeles() {
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let meta = Modifiers {
+            meta: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(clipboard_shortcut("c", ctrl), Some(ClipboardAction::Copy));
+        assert_eq!(clipboard_shortcut("X", ctrl), Some(ClipboardAction::Cut));
+        assert_eq!(clipboard_shortcut("v", meta), Some(ClipboardAction::Paste));
+        assert_eq!(clipboard_shortcut("v", Modifiers::default()), None);
+        assert_eq!(clipboard_shortcut("t", ctrl), None);
+        let ctrl_shift = Modifiers {
+            shift: true,
+            ..ctrl
+        };
+        assert_eq!(clipboard_shortcut("c", ctrl_shift), None);
+    }
+
+    #[test]
     fn mensajes_de_la_interfaz() {
         let m: ChromeMessage =
             serde_json::from_str(r#"{"type":"navigate","input":"rust lang"}"#).unwrap();
@@ -527,6 +682,15 @@ mod tests {
                 input: "rust lang".into()
             }
         );
+        let m: ChromeMessage = serde_json::from_str(r#"{"type":"suggest","query":"rus"}"#).unwrap();
+        assert_eq!(
+            m,
+            ChromeMessage::Suggest {
+                query: "rus".into()
+            }
+        );
+        let m: ChromeMessage = serde_json::from_str(r#"{"type":"panel","height":200}"#).unwrap();
+        assert_eq!(m, ChromeMessage::Panel { height: 200.0 });
         let m: ChromeMessage = serde_json::from_str(r#"{"type":"close_tab","id":3}"#).unwrap();
         assert_eq!(m, ChromeMessage::CloseTab { id: 3 });
         assert!(serde_json::from_str::<ChromeMessage>(r#"{"type":"rm_rf"}"#).is_err());

@@ -12,7 +12,8 @@ Estado real a 2026-12-19. Servo es el motor obligatorio de producción.
 | 4 | Pestañas (varias `WebView` en un solo Servo) | ✅ Crear, cerrar, cambiar, indicador activo, estado propio |
 | 5 | Historial conectado a eventos de Servo | ✅ URL y título |
 | 6 | Windows | ✅ Windows 11 real (Intel Iris Xe) con WGL; CI sin GPU con ANGLE. Pendiente: medir rendimiento en `--release` y probar ANGLE en el PC |
-| 7 | Sugerencias del historial en la barra, menú contextual, diálogos, `<select>`, IME | ⏭ Siguiente |
+| 7a | Sugerencias del historial en la barra, copiar/cortar/pegar, forma del cursor | ✅ Linux (pruebas + ventana real). Falta confirmar en el PC con Windows |
+| 7b | Menú contextual, diálogos (`alert`/`confirm`), `<select>`, IME | ⏭ Siguiente |
 | 8 | Android (JNI + SurfaceView) | Pendiente |
 | 9 | AdBlock EasyList (`load_web_resource`) | Pendiente |
 | 10 | Privacidad (`request_navigation`) | Pendiente |

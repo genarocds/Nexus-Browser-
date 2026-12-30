@@ -120,6 +120,41 @@ fn navegador_completo_con_servo() {
     assert_eq!(a.visit_count, 2, "A se visitó dos veces (inicio + atrás)");
     assert!(h.search("nexus.internal", 10).unwrap().is_empty());
 
+    // --- Sugerencias del historial en la barra ---
+    let chrome = core.chrome_view();
+    let base_chrome = layout(size, 1.0).0;
+    core.focus_address_bar();
+    core.engine_mut().evaluate_script(
+        chrome,
+        "const u = document.getElementById('url'); u.value = 'Página'; \
+         u.dispatchEvent(new Event('input'));",
+    );
+    wait(&mut core, "sugerencias del historial", |c| {
+        c.suggestions().len() >= 2
+            && c.suggestions()
+                .iter()
+                .all(|s| s.title.starts_with("Página"))
+            && c.chrome_rect().height > base_chrome.height
+    });
+    // El panel abierto agranda la vista de la interfaz (queda encima del contenido).
+    assert_eq!(core.engine().view_rect(chrome), Some(core.chrome_rect()));
+    let suggested = core.suggestions()[0].url.clone();
+    press(&mut core, "ArrowDown", "ArrowDown");
+    press(&mut core, "Enter", "Enter");
+    wait(
+        &mut core,
+        "navegar a la sugerencia y cerrar el panel",
+        |c| {
+            c.tabs()
+                .active()
+                .is_some_and(|t| t.url == suggested && !t.loading)
+                && c.chrome_rect().height == base_chrome.height
+        },
+    );
+    // Volver a B para seguir con el resto de la prueba.
+    core.navigate(&page("b.html")).unwrap();
+    wait_title(&mut core, "Página B");
+
     // --- Varias pestañas con estado propio ---
     let first = core.tabs().active().unwrap().id;
     let second = core.open_tab(&page("c.html")).unwrap();
@@ -139,7 +174,6 @@ fn navegador_completo_con_servo() {
 
     // --- Interacción con la interfaz (código real de chrome.html) ---
     // 1. Botón "+" de la interfaz → mensaje IPC → pestaña nueva.
-    let chrome = core.chrome_view();
     core.engine_mut()
         .evaluate_script(chrome, "document.getElementById('new-tab').click()");
     wait(&mut core, "pestaña nueva desde la interfaz", |c| {

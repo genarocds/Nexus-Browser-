@@ -53,6 +53,17 @@ cargo clippy -p nexus-engine-servo -p nexus-desktop-servo \
   (surfman exige `WGL_NV_DX_interop`). Con la feature `angle` todo pasa. Ver `docs/WINDOWS_VALIDATION.md`.
 - Windows + ANGLE: `libEGL.dll` y `libGLESv2.dll` (de `target/debug/build/mozangle-*/out`) van
   junto al `.exe`. Con VS 2026 y clang < 22: `BINDGEN_EXTRA_CLANG_ARGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`.
+- Al cambiar el tamaño de una vista NO redimensionar su `OffscreenRenderingContext` a mano:
+  basta con `webview.resize`. Si el contexto ya tiene el tamaño nuevo, Servo no actualiza el
+  viewport y la parte nueva queda en blanco (`painter.rs`, `resize_rendering_context`).
+- Copiar/pegar: Servo necesita `InputEvent::EditingAction(ClipboardAction)`; las teclas
+  Ctrl+C/V solas no hacen nada. `BrowserCore::handle_input` las convierte.
+- Cursor: sin ventana (`SoftwareRenderingContext`) Servo 0.9 solo informa `Default`; con ventana
+  funciona. Para verlo: `NEXUS_DEBUG_CURSOR=1` y mover el ratón con `xdotool` dentro de Xvfb.
+- Cada vista nueva empieza con cursor `Pointer` y Servo solo avisa cuando cambia.
+- `focus()` desde JS no funciona si la vista no tiene foco del sistema: usar `set_focus`.
+- En HTML de pruebas dentro de `format!`, terminar las líneas con `\` (continuación de Rust),
+  nunca `\\`: una barra literal dentro de `<script>` rompe todo el script.
 - No agregar al CI descargas de binarios de terceros sin aprobación del dueño.
   Mesa llvmpipe (aprobado el 2026-12-19) se probó y NO sirve: surfman con WGL exige
   `WGL_NV_DX_interop`, que Mesa no tiene. Se quitó. En Windows el CI usa la feature `angle`

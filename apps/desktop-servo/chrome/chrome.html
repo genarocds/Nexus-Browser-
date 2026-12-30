@@ -60,6 +60,17 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   background:linear-gradient(90deg,transparent,var(--accent),var(--accent-2),transparent);animation:slide 1.1s ease-in-out infinite}
 @keyframes slide{to{left:100%}}
 
+/* Sugerencias del historial */
+#suggest{position:absolute;top:84px;left:0;right:0;background:var(--tab-active);
+  border-bottom:1px solid var(--line);padding:6px 10px}
+#suggest[hidden]{display:none}
+#sug-list{list-style:none;margin:0;padding:0}
+#sug-list li{height:52px;padding:7px 12px;border-radius:8px;cursor:pointer;overflow:hidden}
+#sug-list li.sel,#sug-list li:hover{background:#2a2f3a}
+.sug-title{color:var(--text);font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sug-url{color:#7aa7ff;font-size:12px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sug-url mark{background:#3b4a6b;color:#fff;border-radius:2px}
+
 /* Responsivo */
 @media (max-width:700px){ .tab{padding-left:8px} #security .word{display:none} }
 @media (max-width:480px){ .tab .label{display:none} .tab{justify-content:center;padding:0 4px} #forward{display:none} }
@@ -83,11 +94,15 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   </div>
   <div id="progress"></div>
 </div>
+<div id="suggest" hidden><ul id="sug-list" role="listbox"></ul></div>
 <script>
 (function () {
   var $ = function (id) { return document.getElementById(id); };
   var url = $('url'), tabsEl = $('tabs'), security = $('security'), progress = $('progress');
   var editing = false;
+  var sugEl = $('suggest'), sugList = $('sug-list');
+  var sugs = [], sel = -1, panelH = 0, sugTimer = null;
+  var ITEM = 52, PAD = 12;
   var ICONS = {
     secure: '<span class="lock"></span>',
     insecure: '<span class="warn">!</span>',
@@ -106,6 +121,36 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
     });
   }
   function shownUrl(u) { return u === 'about:blank' ? '' : u; }
+  function mark(s) {
+    return esc(s).split('\u0002').join('<mark>').split('\u0003').join('</mark>');
+  }
+
+  // --- Sugerencias del historial ---
+  function setPanel(h) {
+    if (h !== panelH) { panelH = h; send({ type: 'panel', height: h }); }
+  }
+  function hideSuggestions() {
+    sugs = []; sel = -1; sugEl.hidden = true; setPanel(0);
+  }
+  function requestSuggestions() {
+    clearTimeout(sugTimer);
+    sugTimer = setTimeout(function () { send({ type: 'suggest', query: url.value }); }, 60);
+  }
+  function renderSuggestions() {
+    sugList.innerHTML = sugs.map(function (s, i) {
+      var detail = s.snippet ? mark(s.snippet) : esc(s.url);
+      return '<li role="option" data-i="' + i + '" class="' + (i === sel ? 'sel' : '') + '">' +
+        '<div class="sug-title">' + esc(s.title || s.url) + '</div>' +
+        '<div class="sug-url">' + esc(s.url) + (s.snippet ? ' — ' + detail : '') + '</div></li>';
+    }).join('');
+  }
+  function go(input) {
+    if (!input.trim()) return;
+    send({ type: 'navigate', input: input });
+    editing = false;
+    hideSuggestions();
+    url.blur();
+  }
 
   function renderTabs(tabs) {
     tabsEl.innerHTML = tabs.map(function (t) {
@@ -132,7 +177,14 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
       document.body.dataset.tabs = String(s.tabs.length);
       requestAnimationFrame(function () { send({ type: 'state_applied' }); });
     },
-    focusAddress: function () { url.focus(); url.select(); }
+    focusAddress: function () { url.focus(); url.select(); },
+    suggestions: function (list) {
+      if (!editing || !list.length) { hideSuggestions(); return; }
+      sugs = list; sel = -1;
+      renderSuggestions();
+      sugEl.hidden = false;
+      setPanel(list.length * ITEM + PAD);
+    }
   };
 
   tabsEl.addEventListener('mousedown', function (e) {
@@ -150,18 +202,30 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   $('forward').addEventListener('click', function () { send({ type: 'forward' }); });
   $('reload').addEventListener('click', function () { send({ type: 'reload' }); });
 
-  url.addEventListener('focus', function () { editing = true; url.select(); });
-  url.addEventListener('blur', function () { editing = false; });
+  url.addEventListener('focus', function () { editing = true; url.select(); requestSuggestions(); });
+  url.addEventListener('blur', function () {
+    editing = false;
+    setTimeout(function () { if (!editing) hideSuggestions(); }, 120);
+  });
+  url.addEventListener('input', function () { editing = true; requestSuggestions(); });
   url.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && url.value.trim()) {
-      send({ type: 'navigate', input: url.value });
-      editing = false;
-      url.blur();
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && sugs.length) {
+      e.preventDefault();
+      sel = e.key === 'ArrowDown' ? Math.min(sel + 1, sugs.length - 1) : Math.max(sel - 1, -1);
+      renderSuggestions();
+    } else if (e.key === 'Enter') {
+      go(sel >= 0 ? sugs[sel].url : url.value);
     } else if (e.key === 'Escape') {
       editing = false;
+      hideSuggestions();
       url.blur();
       send({ type: 'focus_content' });
     }
+  });
+  sugList.addEventListener('mousedown', function (e) {
+    e.preventDefault();
+    var li = e.target.closest('li[data-i]');
+    if (li) go(sugs[+li.dataset.i].url);
   });
 })();
 </script>

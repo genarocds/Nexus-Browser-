@@ -45,7 +45,11 @@ crates/
   a la red: `load_web_resource` lo intercepta y responde desde memoria.
 - Interfaz → núcleo: `fetch("/ipc?m=<json>")` → `EngineEvent::Message`.
   Mensajes: `navigate`, `back`, `forward`, `reload`, `new_tab`, `close_tab`,
-  `switch_tab`, `focus_content`, `state_applied`.
+  `switch_tab`, `focus_content`, `state_applied`, `suggest`, `panel`.
+- Sugerencias: la interfaz manda `suggest` con lo escrito, el núcleo busca en el historial y
+  responde con `nexus.suggestions([...])`. La interfaz pide la altura del panel con `panel`, y
+  el núcleo agranda la vista de la interfaz **encima** del contenido (las vistas privilegiadas
+  se componen al final).
 - Núcleo → interfaz: `evaluate_script("nexus.update(<estado>)")`.
 - Solo la vista privilegiada puede usar `nexus.internal`. Las páginas normales reciben 403,
   y el núcleo ignora los mensajes que no vengan de la interfaz.
@@ -55,6 +59,10 @@ crates/
 `BrowserCore::handle_input` manda el ratón a la vista que está bajo el puntero
 (traduciendo coordenadas) y el teclado a la vista que tuvo el último clic
 (interfaz o página). Ctrl+L pone el teclado en la barra.
+Ctrl+C / Ctrl+X / Ctrl+V se convierten en `InputEvent::Clipboard`: Servo no copia ni pega con
+las teclas solas, necesita `EditingAction(ClipboardAction)`. El portapapeles del sistema lo
+maneja Servo (`arboard`).
+El cursor llega como `EngineEvent::CursorChanged` y la ventana usa el de la vista bajo el puntero.
 
 ## Historial
 

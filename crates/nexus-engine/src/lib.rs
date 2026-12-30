@@ -78,6 +78,61 @@ pub enum EngineEvent {
         view: ViewId,
         message: String,
     },
+    /// La página pide otra forma de cursor (mano sobre enlaces, barra en texto...).
+    CursorChanged {
+        view: ViewId,
+        cursor: Cursor,
+    },
+}
+
+/// Formas de cursor (las mismas que CSS `cursor`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum Cursor {
+    /// Ocultar el cursor.
+    None,
+    #[default]
+    Default,
+    Pointer,
+    ContextMenu,
+    Help,
+    Progress,
+    Wait,
+    Cell,
+    Crosshair,
+    Text,
+    VerticalText,
+    Alias,
+    Copy,
+    Move,
+    NoDrop,
+    NotAllowed,
+    Grab,
+    Grabbing,
+    EResize,
+    NResize,
+    NeResize,
+    NwResize,
+    SResize,
+    SeResize,
+    SwResize,
+    WResize,
+    EwResize,
+    NsResize,
+    NeswResize,
+    NwseResize,
+    ColResize,
+    RowResize,
+    AllScroll,
+    ZoomIn,
+    ZoomOut,
+}
+
+/// Acciones del portapapeles sobre el texto seleccionado o el campo con foco.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardAction {
+    Copy,
+    Cut,
+    Paste,
 }
 
 /// Despierta el bucle de eventos del embebedor desde cualquier hilo.
@@ -137,6 +192,8 @@ pub enum InputEvent {
         repeat: bool,
         modifiers: Modifiers,
     },
+    /// Copiar, cortar o pegar (Servo no lo hace solo con las teclas Ctrl+C/X/V).
+    Clipboard(ClipboardAction),
 }
 
 impl InputEvent {
@@ -146,7 +203,7 @@ impl InputEvent {
             InputEvent::MouseMove { x, y }
             | InputEvent::MouseButton { x, y, .. }
             | InputEvent::Wheel { x, y, .. } => Some((x, y)),
-            InputEvent::Key { .. } => None,
+            InputEvent::Key { .. } | InputEvent::Clipboard(_) => None,
         }
     }
 
@@ -159,7 +216,7 @@ impl InputEvent {
                 *x -= dx;
                 *y -= dy;
             }
-            InputEvent::Key { .. } => {}
+            InputEvent::Key { .. } | InputEvent::Clipboard(_) => {}
         }
         self
     }

@@ -325,6 +325,23 @@ impl ServoEngine {
     }
 }
 
+/// Píxeles por "línea" de rueda. Es el valor del ejemplo oficial de Servo
+/// (`examples/winit_minimal.rs`): Servo espera los deltas de línea ya en píxeles.
+pub const WHEEL_LINE_HEIGHT: f64 = 76.0;
+
+/// Deltas de rueda tal como los espera Servo.
+fn wheel_delta(dx: f64, dy: f64, lines: bool) -> (f64, f64, WheelMode) {
+    if lines {
+        (
+            dx * WHEEL_LINE_HEIGHT,
+            dy * WHEEL_LINE_HEIGHT,
+            WheelMode::DeltaLine,
+        )
+    } else {
+        (dx, dy, WheelMode::DeltaPixel)
+    }
+}
+
 fn point(x: f32, y: f32) -> servo::WebViewPoint {
     DevicePoint::new(x, y).into()
 }
@@ -380,14 +397,10 @@ fn to_servo_input(event: InputEvent) -> servo::InputEvent {
             y,
             modifiers: m,
         } => {
-            let mode = if lines {
-                WheelMode::DeltaLine
-            } else {
-                WheelMode::DeltaPixel
-            };
+            let (x_delta, y_delta, mode) = wheel_delta(dx, dy, lines);
             let delta = WheelDelta {
-                x: dx,
-                y: dy,
+                x: x_delta,
+                y: y_delta,
                 z: 0.0,
                 mode,
             };
@@ -556,5 +569,20 @@ impl WebEngine for ServoEngine {
 
     fn drain_events(&mut self) -> Vec<EngineEvent> {
         std::mem::take(&mut *self.shared.events.borrow_mut())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_rueda_por_lineas_se_convierte_a_pixeles() {
+        let (dx, dy, mode) = wheel_delta(0.0, -1.0, true);
+        assert_eq!((dx, dy), (0.0, -WHEEL_LINE_HEIGHT));
+        assert!(matches!(mode, WheelMode::DeltaLine));
+        let (_, dy, mode) = wheel_delta(0.0, -12.5, false);
+        assert_eq!(dy, -12.5);
+        assert!(matches!(mode, WheelMode::DeltaPixel));
     }
 }

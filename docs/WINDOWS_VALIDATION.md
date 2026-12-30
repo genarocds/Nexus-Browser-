@@ -38,6 +38,12 @@ GPU, como el CI) funciona con **ANGLE**.
 La lentitud es esperable: la prueba usó una compilación **debug** (sin optimizar), y Servo es
 mucho más lento así. La siguiente comparación debe hacerse con `--release`.
 
+**Scroll con la rueda del ratón (corregido el 2026-12-29):** en el PC real la rueda casi no
+movía la página. Causa: Nexus pasaba a Servo los deltas en "líneas" (1 por paso de rueda)
+sin convertirlos; Servo los espera ya multiplicados por 76 px (ver `examples/winit_minimal.rs`).
+Ahora se convierten en `nexus-engine-servo` (`WHEEL_LINE_HEIGHT`), y `headless.rs` comprueba
+que 3 pasos bajan al menos 228 px (con el error bajaban 3 px).
+
 ## Entorno probado
 
 Runner `windows-latest` de GitHub Actions (`.github/workflows/servo.yml`):

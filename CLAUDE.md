@@ -39,6 +39,8 @@ cargo clippy -p nexus-engine-servo -p nexus-desktop-servo \
   función `#[test]` que reutiliza el motor.
 - Antes de mandar clics en pruebas, esperar un cuadro pintado después de la carga.
 - Convención de la rueda: `dy` positivo = subir (igual que winit y Servo).
+  Los deltas en líneas (rueda del ratón) se multiplican por `WHEEL_LINE_HEIGHT` = 76 px antes de
+  pasarlos a Servo, como en su ejemplo oficial. Sin eso cada paso de rueda movía ~1 px.
 - La lógica del navegador vive en `apps/desktop-servo/src/lib.rs` (`BrowserCore<E: WebEngine>`),
   sin winit ni Servo. `main.rs` solo maneja la ventana. Probar la lógica allí.
 - La interfaz es `apps/desktop-servo/chrome/chrome.html`, servida en `https://nexus.internal`.

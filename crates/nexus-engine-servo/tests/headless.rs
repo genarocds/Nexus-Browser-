@@ -154,26 +154,52 @@ fn check_click_and_typing(engine: &mut ServoEngine) {
 }
 
 fn check_wheel(engine: &mut ServoEngine) {
+    // El título refleja cuánto bajó la página.
     let html = format!(
-        "data:text/html,<title>0</title><body style='margin:0;height:5000px' {READY}>\
-        <script>addEventListener('scroll',()=>document.title='scrolled')</script>"
+        "data:text/html,<title>y:0</title><body style='margin:0;height:20000px' {READY}>\\
+        <script>addEventListener('scroll',()=>document.title='y:'+Math.round(scrollY))</script>"
     );
     let view = engine.create_view(&html, RECT).unwrap();
     load_and_wait_frame(engine);
     engine.handle_input(view, InputEvent::MouseMove { x: 100.0, y: 100.0 });
-    // dy negativo = bajar (convención de Servo y winit).
-    engine.handle_input(
-        view,
-        InputEvent::Wheel {
-            dx: 0.0,
-            dy: -300.0,
-            lines: false,
-            x: 100.0,
-            y: 100.0,
-            modifiers: Modifiers::default(),
-        },
-    );
-    wait_title(engine, view, "scrolled");
+
+    let scroll_y = |e: &EngineEvent| match e {
+        EngineEvent::TitleChanged { title: Some(t), .. } => {
+            t.strip_prefix("y:").and_then(|n| n.parse::<f64>().ok())
+        }
+        _ => None,
+    };
+    let wheel = |engine: &mut ServoEngine, dy: f64, lines: bool| {
+        engine.handle_input(
+            view,
+            InputEvent::Wheel {
+                dx: 0.0,
+                dy,
+                lines,
+                x: 100.0,
+                y: 100.0,
+                modifiers: Modifiers::default(),
+            },
+        );
+    };
+
+    // Píxeles: dy negativo = bajar (convención de Servo y winit).
+    wheel(engine, -300.0, false);
+    let mut px = 0.0;
+    spin_until(engine, |e| {
+        px = scroll_y(e).unwrap_or(px);
+        px >= 300.0
+    });
+
+    // Rueda de ratón: 3 líneas deben bajar al menos 3 × 76 px más
+    // (antes de la corrección bajaban 3 px).
+    wheel(engine, -3.0, true);
+    let target = px + 3.0 * 76.0;
+    let mut y = px;
+    spin_until(engine, |e| {
+        y = scroll_y(e).unwrap_or(y);
+        y >= target
+    });
     engine.close_view(view);
 }
 

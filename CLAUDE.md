@@ -56,6 +56,10 @@ cargo clippy -p nexus-engine-servo -p nexus-desktop-servo \
 - Al cambiar el tamaño de una vista NO redimensionar su `OffscreenRenderingContext` a mano:
   basta con `webview.resize`. Si el contexto ya tiene el tamaño nuevo, Servo no actualiza el
   viewport y la parte nueva queda en blanco (`painter.rs`, `resize_rendering_context`).
+- Teclado: mandar a Servo el carácter compuesto de `KeyEvent::text` (´ + a = "á"), no la tecla
+  física. Los códigos Alt (Alt+164 = ñ) traen el texto al SOLTAR Alt: se manda como pulsación
+  completa. En Linux el texto también llega al soltar cualquier tecla: no reenviarlo (duplica letras).
+  Ver `key_action` en `apps/desktop-servo/src/main.rs`; depurar con `NEXUS_DEBUG_KEYS=1`.
 - Copiar/pegar: Servo necesita `InputEvent::EditingAction(ClipboardAction)`; las teclas
   Ctrl+C/V solas no hacen nada. `BrowserCore::handle_input` las convierte.
 - Cursor: sin ventana (`SoftwareRenderingContext`) Servo 0.9 solo informa `Default`; con ventana

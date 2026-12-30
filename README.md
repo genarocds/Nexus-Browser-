@@ -31,7 +31,9 @@ Lo que ya hace el navegador con Servo:
 Atajos: `Ctrl+T` pestaña nueva · `Ctrl+W` cerrar · `Ctrl+Tab` / `Ctrl+Shift+Tab` cambiar ·
 `Ctrl+L` barra · `Alt+←` / `Alt+→` · `F5` / `Ctrl+R`.
 
-Falta todavía: menú contextual, diálogos (`alert`), listas `<select>` e IME.
+- **Acentos y ñ**: teclas muertas (´ + a = á) y códigos Alt (Alt+164 = ñ).
+
+Falta todavía: menú contextual, diálogos (`alert`), listas `<select>` e IME de idiomas asiáticos.
 
 ![Sugerencias del historial en la barra](docs/img/servo-suggestions-linux.png)
 

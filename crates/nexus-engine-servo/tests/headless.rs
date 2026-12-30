@@ -249,6 +249,10 @@ fn check_click_and_typing(engine: &mut ServoEngine) {
     wait_title(engine, view, "t:hi");
     key(engine, view, "Backspace", "Backspace");
     wait_title(engine, view, "t:h");
+    // Caracteres compuestos (´ + a, Alt+164): llegan como carácter, sin tecla física.
+    key(engine, view, "ñ", "Unidentified");
+    key(engine, view, "á", "Unidentified");
+    wait_title(engine, view, "t:hñá");
     engine.close_view(view);
 }
 

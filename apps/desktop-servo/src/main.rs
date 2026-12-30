@@ -115,6 +115,34 @@ fn dom_key(key: &Key) -> String {
     }
 }
 
+/// Qué mandar a la página para una tecla.
+#[derive(Debug, PartialEq)]
+enum KeyAction {
+    /// Mandar la tecla con este nombre DOM.
+    Send(String),
+    /// Mandar este carácter como una pulsación completa (bajar + subir). Es el caso de
+    /// los códigos Alt (Alt+164 = ñ), cuyo carácter llega al soltar Alt.
+    SendCharacter(String),
+    /// No mandar nada (tecla muerta: el acento se combina con la tecla siguiente).
+    Skip,
+}
+
+/// Decide qué mandar según la tecla lógica y el texto que entrega el sistema.
+/// Windows y X11 entregan en `text` el carácter ya compuesto: "á" después de ´ + a,
+/// o "ñ" al soltar Alt después de Alt+164. Ese texto manda sobre la tecla física.
+fn key_action(logical: &Key, text: Option<&str>, pressed: bool) -> KeyAction {
+    let text = text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
+    let is_alt = matches!(logical, Key::Named(NamedKey::Alt | NamedKey::AltGraph));
+    match (logical, text, pressed) {
+        (Key::Dead(_), None, _) => KeyAction::Skip,
+        (_, Some(t), true) => KeyAction::Send(t.to_string()),
+        // Solo con Alt: en Linux el texto también llega al soltar cualquier tecla,
+        // y mandarlo otra vez duplicaría cada letra.
+        (_, Some(t), false) if is_alt => KeyAction::SendCharacter(t.to_string()),
+        (k, _, _) => KeyAction::Send(dom_key(k)),
+    }
+}
+
 /// Nombre DOM de la tecla física (`KeyA`, `Enter`, ...).
 fn dom_code(code: &PhysicalKey) -> String {
     match code {
@@ -365,13 +393,43 @@ impl Browser {
                 if pressed && self.shortcut(&event.logical_key) {
                     return true;
                 }
-                self.core.handle_input(InputEvent::Key {
-                    key: dom_key(&event.logical_key),
-                    code: dom_code(&event.physical_key),
+                let code = dom_code(&event.physical_key);
+                let key_event = |key: String, pressed: bool| InputEvent::Key {
+                    key,
+                    code: code.clone(),
                     pressed,
                     repeat: event.repeat,
                     modifiers: self.modifiers,
-                });
+                };
+                let action = key_action(&event.logical_key, event.text.as_deref(), pressed);
+                if std::env::var_os("NEXUS_DEBUG_KEYS").is_some() {
+                    eprintln!(
+                        "[nexus] tecla {:?} texto {:?} física {:?} {} -> {action:?}",
+                        event.logical_key,
+                        event.text,
+                        event.physical_key,
+                        if pressed { "baja" } else { "sube" }
+                    );
+                }
+                match action {
+                    KeyAction::Skip => {}
+                    KeyAction::Send(key) => self.core.handle_input(key_event(key, pressed)),
+                    KeyAction::SendCharacter(ch) => {
+                        // Sin Alt/Ctrl: es texto, no un atajo.
+                        let plain = |pressed| InputEvent::Key {
+                            key: ch.clone(),
+                            code: "Unidentified".into(),
+                            pressed,
+                            repeat: false,
+                            modifiers: Modifiers {
+                                shift: self.modifiers.shift,
+                                ..Modifiers::default()
+                            },
+                        };
+                        self.core.handle_input(plain(true));
+                        self.core.handle_input(plain(false));
+                    }
+                }
             }
             _ => {}
         }
@@ -423,5 +481,48 @@ fn main() {
     }
     if matches!(app, App::Failed) {
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::keyboard::SmolStr;
+
+    #[test]
+    fn acentos_ene_y_codigos_alt() {
+        let a = Key::Character(SmolStr::new("a"));
+        // Tecla normal.
+        assert_eq!(key_action(&a, Some("a"), true), KeyAction::Send("a".into()));
+        assert_eq!(key_action(&a, None, false), KeyAction::Send("a".into()));
+        // Tecla muerta (´): esperar la siguiente.
+        let dead = Key::Dead(Some('´'));
+        assert_eq!(key_action(&dead, None, true), KeyAction::Skip);
+        // ´ + a: el sistema entrega "á" en `text`.
+        assert_eq!(key_action(&a, Some("á"), true), KeyAction::Send("á".into()));
+        // Alt+164: la "ñ" llega al soltar Alt.
+        let alt = Key::Named(NamedKey::Alt);
+        assert_eq!(
+            key_action(&alt, Some("ñ"), false),
+            KeyAction::SendCharacter("ñ".into())
+        );
+        assert_eq!(key_action(&alt, None, false), KeyAction::Send("Alt".into()));
+        // Al soltar una letra con texto (Linux) no se repite el carácter.
+        assert_eq!(
+            key_action(&a, Some("a"), false),
+            KeyAction::Send("a".into())
+        );
+        // Teclas con texto de control (Enter, Backspace) usan su nombre.
+        let enter = Key::Named(NamedKey::Enter);
+        assert_eq!(
+            key_action(&enter, Some("\r"), true),
+            KeyAction::Send("Enter".into())
+        );
+        // Espacio.
+        let space = Key::Named(NamedKey::Space);
+        assert_eq!(
+            key_action(&space, Some(" "), true),
+            KeyAction::Send(" ".into())
+        );
     }
 }

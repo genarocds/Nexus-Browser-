@@ -87,6 +87,14 @@ Antes fallaba: `icons/icon.ico not found; required for generating a Windows Reso
 file during tauri-build`. Se agregó `apps/desktop/icons/icon.ico`. Ahora el workspace
 compila y pasa sus pruebas en Windows.
 
+## Segundo PC con Windows (2026-12-30)
+
+- Compilación **release** (`cargo build --release -p nexus-desktop-servo --features servo`).
+- Resultado del dueño: **funciona y va rápido**; el scroll con la rueda funciona (con el arreglo de 76 px).
+- Requisito que faltaba documentar: **Python 3** en el PATH. Sin él, `stylo` falla al compilar con
+  `Can't find python (tried python.exe)`. Instalar con `winget install --id Python.Python.3.12 -e`
+  y apagar los alias `python.exe`/`python3.exe` de la Microsoft Store si están activos.
+
 ## Por qué WGL falla y ANGLE funciona
 
 - surfman (la capa OpenGL de Servo) con **WGL** solo crea el dispositivo si el driver tiene

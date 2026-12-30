@@ -40,7 +40,8 @@ Falta todavía: menú contextual, diálogos (`alert`), listas `<select>` e IME.
 - Rust ≥ 1.88 (probado con 1.97 en Linux y 1.100 en Windows).
 - Linux: `clang`, `libxkbcommon-x11-0`, Mesa/OpenGL. Para el prototipo Tauri además
   `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev`.
-- Windows: Visual Studio Build Tools con MSVC (C++), Windows SDK. CI usa VS 2026 + clang 20.
+- Windows: Visual Studio 2022+ Build Tools con MSVC (C++), Windows SDK, **Python 3** y Git. CI usa VS 2026 + clang 20.
+  Para usarlo, compilar con `--release`: en debug Servo es mucho más lento.
 
 ## Comandos
 

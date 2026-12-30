@@ -16,13 +16,29 @@ Estado real a 2026-12-30. Servo es el motor obligatorio de producción.
 | 7b | Acentos y ñ (teclas muertas, códigos Alt) | ✅ Linux (prueba + ventana real). Falta confirmar en Windows |
 | 7c | Diálogos (`alert`/`confirm`/`prompt`) y listas `<select>` | ✅ Linux (prueba + ventana real con clic y teclado). Falta confirmar en Windows |
 | 7d | Menú contextual, selector de color y de archivos | ✅ Linux (pruebas + ventana real; archivos sin portal se cancela). Falta confirmar en Windows (diálogo nativo) |
-| 7e | Enlaces a ventana nueva (`target=_blank`, `window.open`), tooltips, IME asiático | ⏭ Siguiente |
+| 7e (MVP-003) | `target=_blank`, `window.open` + bloqueo de emergentes, tooltips, AltGr, navegación en pestaña nueva, volver a la pestaña de origen, seguridad de IPC y navegación, historial sin credenciales y con borrado seguro, `--bench` | ✅ Linux (pruebas automáticas, 30/30 + 10/10). Windows: compila en CI, falta prueba a mano |
+| 7f (MVP-004) | IME asiático, barra de estado con la URL del enlace, aviso visible de emergente bloqueada, interfaz para borrar historial | ⏭ Siguiente |
 | 8 | Android (JNI + SurfaceView) | Pendiente |
 | 9 | AdBlock EasyList (`load_web_resource`) | Pendiente |
-| 10 | Privacidad (`request_navigation`) | Pendiente |
+| 10 | Privacidad (`request_navigation`) | Parcial: ya bloquea web → `file://`, páginas → `nexus.internal` y vistas privilegiadas fuera de `nexus.internal`. Falta bloqueo de rastreadores |
 | 11 | Descargas (Servo 0.9 no tiene API dedicada) | Pendiente |
 | 12 | Bóveda de contraseñas cifrada | Pendiente |
 | 13 | Retirar el prototipo Tauri | Cuando el navegador con Servo iguale sus funciones |
+
+## Rendimiento (MVP-003, Linux)
+
+Medido con `scripts/bench.sh` (mediana de 5 corridas) en una VM de 2 núcleos, 7 GB, Xvfb y
+Mesa por software (sin GPU), con páginas locales. Con GPU real y en Windows los números serán
+otros: falta medirlos ahí.
+
+| Caso | Debug: interfaz lista | Debug: todo cargado | Debug: memoria | Release |
+|---|---|---|---|---|
+| Página pequeña, 1 pestaña | 399 ms | 400 ms | 419 MB | compilando |
+| Página grande (2000 párrafos + tabla de 500 filas), 1 pestaña | 402 ms | 2069 ms | 473 MB | compilando |
+| 5 pestañas (3 pequeñas, 2 grandes) | 1673 ms | 3292 ms | 631 MB | compilando |
+
+Memoria al abrir y cerrar 20 pestañas (prueba automática, debug): +10 a +18 MB en total, sin
+crecimiento por pestaña que indique una fuga.
 
 ## Funciones futuras
 

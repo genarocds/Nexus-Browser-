@@ -84,6 +84,28 @@ fn wait_no_control(core: &mut Core) {
     });
 }
 
+/// Servidor HTTP mínimo en 127.0.0.1 que responde siempre `body` (para probar
+/// reglas que dependen de que la página venga de la web).
+fn serve_http(body: String) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+        }
+    });
+    format!("http://{addr}/")
+}
+
 fn active_title(core: &Core) -> String {
     core.tabs()
         .active()
@@ -268,12 +290,9 @@ fn navegador_completo_con_servo() {
     assert_ne!(core.active_view(), Some(first_view));
 
     // --- Diálogos de la página y listas de <select> (overlay.html real) ---
-    // La pestaña vacía recién abierta debe terminar de cargar about:blank antes.
-    let settle = Instant::now() + Duration::from_millis(500);
-    while Instant::now() < settle {
-        core.process().unwrap();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    // Navegar en seguida en la pestaña vacía recién abierta: antes se perdía
+    // porque la carga inicial de about:blank la pisaba (ahora se guarda y se hace al terminar).
+    assert!(core.tabs().active().unwrap().url == "about:blank");
     core.navigate(&page("controls.html")).unwrap();
     wait_title(&mut core, "Controles");
     let (_, content) = layout(size, 1.0);
@@ -534,6 +553,229 @@ fn navegador_completo_con_servo() {
     }
     assert!(core.controls().is_empty());
     assert_eq!(active_title(&core), "file:a.html");
+
+    // --- target="_blank", window.open y bloqueo de ventanas emergentes ---
+    core.navigate(&page("popup.html")).unwrap();
+    wait_title(&mut core, "Ventanas");
+    let opener_tab = core.tabs().active().unwrap().id;
+    let opener = core.active_view().unwrap();
+    let tabs_before = core.tabs().len();
+    // Sin clic ni tecla del usuario: bloqueada, y la página recibe null.
+    core.engine_mut().evaluate_script(
+        opener,
+        "setTimeout(() => document.title = 'sin gesto:' + (window.open('a.html') ? 'ventana' : 'null'), 0)",
+    );
+    wait_title(&mut core, "sin gesto:null");
+    assert_eq!(core.tabs().len(), tabs_before);
+    assert_eq!(core.blocked_popups(opener), 1);
+    // Clic en un enlace target="_blank": pestaña nueva de Nexus, activa, con su propio historial.
+    click(&mut core, content.x as f32 + 60.0, content.y as f32 + 32.0);
+    wait(&mut core, "pestaña del enlace", |c| {
+        c.tabs().len() == tabs_before + 1
+    });
+    wait_title(&mut core, "Página B");
+    let popup = core.tabs().active().unwrap().clone();
+    assert!(popup.url.ends_with("/b.html"), "{}", popup.url);
+    assert_ne!(popup.view, opener);
+    assert!(
+        !core.engine().can_go_back(popup.view),
+        "la pestaña nueva no hereda historial"
+    );
+    core.close_tab(popup.id).unwrap();
+    // Al cerrar la pestaña nueva se vuelve a la que la abrió (no a la vecina).
+    assert_eq!(core.tabs().active().unwrap().id, opener_tab);
+    wait_title(&mut core, "sin gesto:null");
+    // window.open dentro de un clic: se permite.
+    click(&mut core, content.x as f32 + 100.0, content.y as f32 + 85.0);
+    wait(&mut core, "pestaña de window.open", |c| {
+        c.tabs().len() == tabs_before + 1
+    });
+    wait_title(&mut core, "Página A");
+    let popup = core.tabs().active().unwrap().id;
+    core.close_tab(popup).unwrap();
+    assert_eq!(core.tabs().active().unwrap().id, opener_tab);
+    wait_title(&mut core, "w:ventana");
+    // Un clic vale para una sola ventana: la segunda se bloquea.
+    click(
+        &mut core,
+        content.x as f32 + 100.0,
+        content.y as f32 + 135.0,
+    );
+    wait(&mut core, "una sola pestaña nueva", |c| {
+        c.tabs().len() == tabs_before + 1
+    });
+    wait_title(&mut core, "Página A");
+    for _ in 0..50 {
+        core.process().unwrap();
+    }
+    assert_eq!(core.tabs().len(), tabs_before + 1);
+    assert_eq!(core.blocked_popups(opener), 2);
+    let popup = core.tabs().active().unwrap().id;
+    core.close_tab(popup).unwrap();
+    core.switch_tab(opener_tab);
+    wait_title(&mut core, "dos:si,no");
+
+    // --- Seguridad: las páginas no llegan a nexus.internal ---
+    let page_view = core.active_view().unwrap();
+    let tabs_before = core.tabs().len();
+    // fetch al canal IPC desde una página normal: 403 (o error de red), sin mensaje.
+    core.engine_mut().evaluate_script(
+        page_view,
+        "fetch('https://nexus.internal/ipc?m=' + encodeURIComponent('{\\\"type\\\":\\\"new_tab\\\"}'))\
+           .then(r => document.title = 'ipc:' + r.status, () => document.title = 'ipc:bloqueado')",
+    );
+    wait(&mut core, "respuesta del fetch", |c| {
+        active_title(c).starts_with("ipc:")
+    });
+    let title = active_title(&core);
+    assert!(title == "ipc:403" || title == "ipc:bloqueado", "{title}");
+    // La interfaz dentro de un <iframe> de la página tampoco carga ni manda nada.
+    core.engine_mut().evaluate_script(
+        page_view,
+        "var f = document.createElement('iframe'); f.src = 'https://nexus.internal/chrome.html';\
+         document.body.appendChild(f); document.title = 'iframe:puesto';",
+    );
+    wait_title(&mut core, "iframe:puesto");
+    for _ in 0..200 {
+        core.process().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(core.tabs().len(), tabs_before, "nada abrió pestañas");
+    // Una vista privilegiada no puede navegar fuera de nexus.internal.
+    let chrome = core.chrome_view();
+    let chrome_title = core.engine().page_title(chrome);
+    assert!(core.engine_mut().navigate(chrome, &page("a.html")).is_err());
+    // Ni desde un script dentro de la interfaz (location / enlaces).
+    core.engine_mut()
+        .evaluate_script(chrome, &format!("location.href = {:?}", page("a.html")));
+    for _ in 0..200 {
+        core.process().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        core.engine().page_title(chrome),
+        chrome_title,
+        "la interfaz no se fue a otra página"
+    );
+    // Una página web no puede llevar a un archivo local.
+    let web = serve_http(
+        "<!DOCTYPE html><html><head><meta charset=utf-8><title>Web</title></head><body>web</body></html>"
+            .into(),
+    );
+    core.navigate(&web).unwrap();
+    wait_title(&mut core, "Web");
+    let web_view = core.active_view().unwrap();
+    core.engine_mut()
+        .evaluate_script(web_view, &format!("location.href = {:?}", page("a.html")));
+    for _ in 0..300 {
+        core.process().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        active_title(&core),
+        "Web",
+        "la web no pudo abrir un archivo local"
+    );
+    assert!(core
+        .tabs()
+        .active()
+        .unwrap()
+        .url
+        .starts_with("http://127.0.0.1"));
+    // Y la interfaz sigue funcionando (sus mensajes llegan).
+    core.navigate(&page("popup.html")).unwrap();
+    wait_title(&mut core, "Ventanas");
+
+    // --- Tooltips (title) ---
+    core.handle_input(InputEvent::MouseMove {
+        x: content.x as f32 + 60.0,
+        y: content.y as f32 + 200.0,
+    });
+    wait(&mut core, "tooltip", |c| c.shown_tooltip().is_some());
+    let (text, rect) = core.shown_tooltip().unwrap();
+    assert_eq!(text, "Ayuda de prueba: ñandú");
+    assert!(
+        rect.x > content.x + 60 && rect.y > content.y + 200,
+        "debajo y a la derecha del puntero"
+    );
+    assert_eq!(core.engine().view_rect(core.tooltip_view()), Some(rect));
+    // Al mover el ratón se quita; donde no hay title no vuelve a salir.
+    core.handle_input(InputEvent::MouseMove {
+        x: content.x as f32 + 600.0,
+        y: content.y as f32 + 400.0,
+    });
+    assert!(core.shown_tooltip().is_none());
+    let until = Instant::now() + Duration::from_millis(900);
+    while Instant::now() < until {
+        core.process().unwrap();
+        assert!(core.shown_tooltip().is_none(), "sin title no hay tooltip");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Los botones de la interfaz también tienen el suyo (Atrás, en la barra).
+    core.handle_input(InputEvent::MouseMove { x: 22.0, y: 61.0 });
+    wait(&mut core, "tooltip de la interfaz", |c| {
+        c.shown_tooltip().is_some()
+    });
+    assert_eq!(core.shown_tooltip().unwrap().0, "Atrás (Alt+←)");
+    core.handle_input(InputEvent::MouseMove {
+        x: content.x as f32 + 600.0,
+        y: content.y as f32 + 400.0,
+    });
+
+    // --- Las pestañas inactivas no reciben teclas ---
+    click(
+        &mut core,
+        content.x as f32 + 100.0,
+        content.y as f32 + 255.0,
+    );
+    press(&mut core, "x", "KeyX");
+    wait_title(&mut core, "k:x");
+    core.open_tab(&page("a.html")).unwrap();
+    wait_title(&mut core, "Página A");
+    press(&mut core, "y", "KeyY");
+    press(&mut core, "z", "KeyZ");
+    let other = core.tabs().active().unwrap().id;
+    core.close_tab(other).unwrap();
+    core.switch_tab(opener_tab);
+    wait_title(&mut core, "k:x");
+    // Texto en español como lo entrega el sistema (tecla muerta ya compuesta, AltGr).
+    for ch in ["ñ", "á", "Ü", "€", "@", "¿"] {
+        press(&mut core, ch, "Unidentified");
+    }
+    wait_title(&mut core, "k:xñáÜ€@¿");
+
+    // --- Abrir y cerrar pestañas no debe acumular memoria sin límite ---
+    let rss = || {
+        let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+        let pages: u64 = statm
+            .split_whitespace()
+            .nth(1)
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(0);
+        pages * 4096 / (1024 * 1024)
+    };
+    let cycle = |core: &mut Core, n: usize| {
+        for _ in 0..n {
+            let id = core.open_tab(&page("a.html")).unwrap();
+            wait_title(core, "Página A");
+            core.close_tab(id).unwrap();
+        }
+        core.switch_tab(opener_tab);
+        for _ in 0..100 {
+            core.process().unwrap();
+        }
+    };
+    cycle(&mut core, 5); // calentar cachés
+    let before = rss();
+    cycle(&mut core, 20);
+    let after = rss();
+    eprintln!("[memoria] 20 pestañas abiertas y cerradas: {before} MB -> {after} MB");
+    if cfg!(target_os = "linux") {
+        assert!(
+            after < before + 150,
+            "la memoria creció demasiado: {before} MB -> {after} MB"
+        );
+    }
 
     // --- Cambio de tamaño ---
     let new_size = PixelSize {

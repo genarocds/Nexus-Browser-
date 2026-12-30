@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><title>Ventanas</title>
+<style>
+body{margin:0;font:16px sans-serif}
+#blank{position:absolute;left:20px;top:20px;font-size:20px}
+#one{position:absolute;left:20px;top:70px;width:160px;height:30px}
+#two{position:absolute;left:20px;top:120px;width:160px;height:30px}
+#tip{position:absolute;left:20px;top:180px;width:200px;height:40px;background:#ddd}
+#keys{position:absolute;left:20px;top:240px;width:200px;height:30px}
+</style></head>
+<body>
+<a id="blank" href="b.html" target="_blank">abrir B en pestaña nueva</a>
+<button id="one">window.open</button>
+<button id="two">dos ventanas</button>
+<div id="tip" title="Ayuda de prueba: ñandú">pasa el ratón</div>
+<input id="keys">
+<script>
+document.getElementById('one').onclick = function () {
+  var w = window.open('a.html');
+  document.title = 'w:' + (w ? 'ventana' : 'null');
+};
+document.getElementById('two').onclick = function () {
+  var a = window.open('a.html'), b = window.open('b.html');
+  document.title = 'dos:' + (a ? 'si' : 'no') + ',' + (b ? 'si' : 'no');
+};
+document.getElementById('keys').addEventListener('input', function (e) {
+  document.title = 'k:' + e.target.value;
+});
+</script>
+</body></html>

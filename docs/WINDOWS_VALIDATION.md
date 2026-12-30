@@ -131,6 +131,37 @@ cargo run -p nexus-desktop-servo --features angle -- https://servo.org
 Recomendación: **ANGLE por defecto en Windows**, porque funciona en más equipos.
 Primero hay que probar los dos en un Windows 11 real con GPU.
 
+## MVP-003 (2026-12-30): qué está validado y qué no
+
+En esta fase **no hubo acceso a un PC con Windows** (solo al CI). No se afirma nada que no se
+haya visto funcionar.
+
+| Qué | Estado |
+|---|---|
+| Compilación MSVC + pruebas automáticas con ANGLE (CI sin GPU) | Se valida en el CI de la rama `feature/mvp-003-browser-completion` |
+| WGL en Windows 11 con GPU física | ✅ 2026-12-29 (Intel Iris Xe), fases 1–7a. **Sin repetir** para MVP-003 |
+| ANGLE en un PC real (con `libEGL.dll` y `libGLESv2.dll` junto al `.exe`) | ❌ Sin probar (en el primer PC faltaba LLVM) |
+| Release en PC real | ✅ Segundo PC, 2026-12-30 (rápido, rueda bien). Sin medir números |
+| DPI 125 % / 150 %, mover entre monitores | ❌ Sin probar |
+| Teclado español (´ + a, Alt+164, AltGr+2 = @) | ❌ Sin probar a mano (sí en pruebas automáticas) |
+| Diálogos, `<select>`, menú, color, archivos (diálogo nativo) | ❌ Sin probar a mano |
+| `target=_blank`, `window.open`, tooltips | ❌ Sin probar a mano |
+
+### Lista para probar en el PC (MVP-003)
+
+Compilar `cargo build --release -p nexus-desktop-servo --features servo` (WGL) y, aparte, con
+`--features angle` copiando las dos DLL de `target\release\build\mozangle-*\out` junto al `.exe`.
+En cada uno:
+
+1. `nexus-servo.exe --bench https://example.org` → anotar `interfaz_ms` y `carga_total_ms`
+   (la memoria sale `n/d` en Windows: mirarla en el Administrador de tareas).
+2. Cambiar el tamaño de la ventana y la escala de Windows (100 → 125 → 150 %).
+3. Escribir en un buscador: `ñandú`, `á` con ´ + a, Alt+164, AltGr+2 (`@`), AltGr+E (`€`).
+4. Rueda, clic derecho sobre un enlace → "Abrir enlace en pestaña nueva", cerrar con Ctrl+W
+   (debe volver a la pestaña de origen).
+5. Una lista desplegable, un `<input type=color>` y un botón de subir archivo (diálogo de Windows).
+6. Un enlace con `target="_blank"`; pasar el ratón sobre los botones de la barra (tooltip).
+
 ## Pendiente en Windows (después de que renderice)
 
 - Comprobar el DPI (125 %, 150 %) y mover la ventana entre monitores.

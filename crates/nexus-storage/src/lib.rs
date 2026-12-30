@@ -96,6 +96,8 @@ impl History {
     }
 
     fn init(conn: Connection) -> rusqlite::Result<Self> {
+        // Lo borrado se sobrescribe con ceros en el archivo, no solo se marca libre.
+        conn.pragma_update(None, "secure_delete", "ON")?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self { conn })
     }
@@ -168,9 +170,34 @@ impl History {
         rows.collect()
     }
 
-    /// Borra todo el historial.
+    /// Borra todo el historial: filas, índice de búsqueda y lo que quede en el
+    /// diario WAL (si no, el texto borrado seguiría en `history.db-wal`).
     pub fn clear(&self) -> rusqlite::Result<()> {
-        self.conn.execute_batch("DELETE FROM pages; VACUUM;")
+        self.conn.execute_batch(
+            "DELETE FROM pages;
+             INSERT INTO pages_fts(pages_fts) VALUES ('rebuild');
+             VACUUM;",
+        )?;
+        self.checkpoint()
+    }
+
+    /// Borra una página del historial. Devuelve `true` si existía.
+    pub fn delete_url(&self, url: &str) -> rusqlite::Result<bool> {
+        let n = self
+            .conn
+            .execute("DELETE FROM pages WHERE url = ?1", params![url])?;
+        self.checkpoint()?;
+        Ok(n > 0)
+    }
+
+    /// Vuelca el diario WAL a la base y lo vacía (sin efecto en memoria).
+    fn checkpoint(&self) -> rusqlite::Result<()> {
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(()),
+                e => Err(e),
+            })
     }
 
     fn row(r: &rusqlite::Row) -> rusqlite::Result<HistoryEntry> {
@@ -262,5 +289,37 @@ mod tests {
         h.clear().unwrap();
         assert!(h.search("", 10).unwrap().is_empty());
         assert!(h.search("rust", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn borrar_no_deja_rastro_en_el_archivo() {
+        let dir = std::env::temp_dir().join(format!("nexus-hist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.db");
+        let secret = "TextoSecretoNexus4242";
+        {
+            let h = History::open(&path).unwrap();
+            h.record_visit("https://a.example/").unwrap();
+            h.update_title("https://a.example/", secret).unwrap();
+            h.record_visit("https://b.example/").unwrap();
+            assert!(h.delete_url("https://a.example/").unwrap());
+            assert!(!h.delete_url("https://a.example/").unwrap());
+            // Borrar una sola página ya no deja su título en los archivos.
+            assert!(!file_contains(&dir, secret), "queda tras delete_url");
+            assert!(h.search(secret, 10).unwrap().is_empty());
+            assert_eq!(h.recent(10).unwrap().len(), 1);
+            h.clear().unwrap();
+            assert!(h.recent(10).unwrap().is_empty());
+        }
+        assert!(!file_contains(&dir, secret), "queda tras clear");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// ¿Algún archivo de la carpeta (base, -wal, -shm) contiene `text`?
+    fn file_contains(dir: &std::path::Path, text: &str) -> bool {
+        std::fs::read_dir(dir).unwrap().any(|entry| {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap_or_default();
+            bytes.windows(text.len()).any(|w| w == text.as_bytes())
+        })
     }
 }

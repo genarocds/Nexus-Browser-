@@ -15,6 +15,8 @@ Guía para agentes que trabajan en este repo.
 
 ## Validación antes de cada commit
 
+Pruebas intermitentes: correr el binario `target/debug/deps/browser-*` ~30 veces.
+
 ```bash
 cargo fmt --all --check
 cargo check --workspace
@@ -78,8 +80,17 @@ cargo clippy -p nexus-engine-servo -p nexus-desktop-servo \
   color abiertos la página conserva el foco del sistema (`keeps_page_focus`).
 - Selector de archivos: `rfd` en `main.rs` (opcional, con la feature `servo`). En Linux usa el
   portal del escritorio por D-Bus; sin portal (Xvfb) devuelve "cancelado" al instante.
-- Navegar justo al abrir una pestaña nueva puede perderse: la carga inicial de `about:blank`
-  la pisa. En pruebas, esperar ~500 ms antes de navegar una pestaña recién abierta.
+- Navegar justo al abrir una pestaña nueva: el núcleo guarda la navegación hasta que termine
+  `about:blank` (`fresh_tabs`, `queued_navigation`); antes se perdía.
+- `target=_blank`/`window.open`: `request_create_new` → `NewViewRequested` → el núcleo acepta
+  o rechaza. Política de emergentes en `on_new_view_requested` (`POPUP_ACTIVATION`).
+- Servo 0.9 no pide tooltips para `title` (solo `alt` de imágenes): el núcleo lo consulta con
+  `query_text` cuando el ratón se queda quieto. Vista `tooltip.html`.
+- Servo NO llama `request_navigation` para `webview.load` (lo que hace `navigate`): por eso
+  `ServoEngine::navigate` también rechaza llevar vistas privilegiadas fuera de nexus.internal.
+- Seguridad: ver "Seguridad" en ARCHITECTURE.md. El mensaje `XDG_RUNTIME_DIR is invalid` en
+  las pruebas viene del portapapeles de Servo (arboard buscando Wayland) y es inofensivo.
+- Rendimiento: `nexus-servo --bench` y `scripts/bench.sh debug|release`.
 - Copiar/pegar: Servo necesita `InputEvent::EditingAction(ClipboardAction)`; las teclas
   Ctrl+C/V solas no hacen nada. `BrowserCore::handle_input` las convierte.
 - Cursor: sin ventana (`SoftwareRenderingContext`) Servo 0.9 solo informa `Default`; con ventana

@@ -4,15 +4,21 @@
 //! y las páginas las renderiza Servo; aquí solo se maneja la ventana.
 //!
 //! Uso:
-//!   nexus-servo [URL...] [--screenshot ARCHIVO.png] [--no-history]
+//!   nexus-servo [URL...] [--screenshot ARCHIVO.png] [--no-history] [--bench]
 //!
 //! Cada URL se abre en su propia pestaña (la última queda activa).
 //!
 //! Atajos: Ctrl+T pestaña nueva · Ctrl+W cerrar · Ctrl+Tab / Ctrl+Shift+Tab cambiar ·
 //! Ctrl+L barra de direcciones · Alt+← / Alt+→ · F5 / Ctrl+R recargar.
 //! Con `--screenshot` guarda la ventana completa al terminar de cargar y se cierra.
+//! Con `--bench` mide arranque, carga y memoria, imprime una línea y se cierra.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+/// Momento en que arrancó el proceso (para `--bench`).
+static START: OnceLock<Instant> = OnceLock::new();
 
 use nexus_desktop_servo::BrowserCore;
 use nexus_engine::{
@@ -53,6 +59,7 @@ struct Args {
     urls: Vec<String>,
     screenshot: Option<PathBuf>,
     history: bool,
+    bench: bool,
 }
 
 fn parse_args() -> Args {
@@ -60,12 +67,14 @@ fn parse_args() -> Args {
         urls: Vec::new(),
         screenshot: None,
         history: true,
+        bench: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--screenshot" => args.screenshot = it.next().map(PathBuf::from),
             "--no-history" => args.history = false,
+            "--bench" => args.bench = true,
             _ => args.urls.push(arg),
         }
     }
@@ -132,6 +141,39 @@ enum KeyAction {
 /// Decide qué mandar según la tecla lógica y el texto que entrega el sistema.
 /// Windows y X11 entregan en `text` el carácter ya compuesto: "á" después de ´ + a,
 /// o "ñ" al soltar Alt después de Alt+164. Ese texto manda sobre la tecla física.
+/// Atajos del navegador.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shortcut {
+    Back,
+    Forward,
+    Reload,
+    CycleTabs { backwards: bool },
+    NewTab,
+    CloseTab,
+    AddressBar,
+}
+
+/// Qué atajo es una tecla. Los de Ctrl exigen que Alt NO esté pulsado: en
+/// Windows, AltGr llega como Ctrl+Alt, y con AltGr el teclado español escribe
+/// @ # € [ ] { } \ | ~; esas teclas son texto, no atajos.
+fn shortcut_for(key: &Key, m: Modifiers) -> Option<Shortcut> {
+    let ctrl_only = m.ctrl && !m.alt;
+    match key {
+        Key::Named(NamedKey::ArrowLeft) if m.alt && !m.ctrl => Some(Shortcut::Back),
+        Key::Named(NamedKey::ArrowRight) if m.alt && !m.ctrl => Some(Shortcut::Forward),
+        Key::Named(NamedKey::F5) => Some(Shortcut::Reload),
+        Key::Named(NamedKey::Tab) if ctrl_only => Some(Shortcut::CycleTabs { backwards: m.shift }),
+        Key::Character(c) if ctrl_only => match c.to_lowercase().as_str() {
+            "r" => Some(Shortcut::Reload),
+            "t" => Some(Shortcut::NewTab),
+            "w" => Some(Shortcut::CloseTab),
+            "l" => Some(Shortcut::AddressBar),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn key_action(logical: &Key, text: Option<&str>, pressed: bool) -> KeyAction {
     let text = text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
     let is_alt = matches!(logical, Key::Named(NamedKey::Alt | NamedKey::AltGraph));
@@ -215,6 +257,9 @@ struct Browser {
     screenshot: Option<PathBuf>,
     /// Cuadros pintados desde que todo terminó de cargar (para la captura).
     settled_frames: u32,
+    bench: bool,
+    /// ms desde el arranque hasta que la interfaz tuvo su estado.
+    chrome_ms: Option<u128>,
 }
 
 enum App {
@@ -247,7 +292,31 @@ impl Browser {
             modifiers: Modifiers::default(),
             screenshot: args.screenshot,
             settled_frames: 0,
+            bench: args.bench,
+            chrome_ms: None,
         })
+    }
+
+    /// `--bench`: anota cuándo está lista la interfaz y, cuando todo cargó,
+    /// imprime la medición. Devuelve `false` para salir.
+    fn bench_step(&mut self) -> bool {
+        let ms = || START.get().map_or(0, |s| s.elapsed().as_millis());
+        if self.chrome_ms.is_none() && self.core.chrome_synced() {
+            self.chrome_ms = Some(ms());
+        }
+        if !self.all_loaded() {
+            return true;
+        }
+        let (rss, peak) = memory_mb();
+        println!(
+            "[bench] interfaz_ms={} carga_total_ms={} pestanas={} rss_mb={} pico_mb={}",
+            self.chrome_ms.unwrap_or(0),
+            ms(),
+            self.core.tabs().len(),
+            rss.map_or("n/d".into(), |v| v.to_string()),
+            peak.map_or("n/d".into(), |v| v.to_string()),
+        );
+        false
     }
 
     /// `<input type=file>`: abre el diálogo de archivos del sistema y responde.
@@ -282,6 +351,9 @@ impl Browser {
         let result = self.core.process();
         if result.is_ok() {
             self.ask_files();
+            if self.bench && !self.bench_step() {
+                return false;
+            }
         }
         match result {
             Ok(update) => {
@@ -342,41 +414,35 @@ impl Browser {
 
     /// Atajos del navegador. Devuelve `true` si la tecla se consumió.
     fn shortcut(&mut self, key: &Key) -> bool {
-        let m = self.modifiers;
-        let result = match key {
-            Key::Named(NamedKey::ArrowLeft) if m.alt => {
+        let Some(action) = shortcut_for(key, self.modifiers) else {
+            return false;
+        };
+        let result = match action {
+            Shortcut::Back => {
                 self.core.go_back();
                 Ok(())
             }
-            Key::Named(NamedKey::ArrowRight) if m.alt => {
+            Shortcut::Forward => {
                 self.core.go_forward();
                 Ok(())
             }
-            Key::Named(NamedKey::F5) => {
+            Shortcut::Reload => {
                 self.core.reload();
                 Ok(())
             }
-            Key::Named(NamedKey::Tab) if m.ctrl => {
-                self.core.cycle_tabs(m.shift);
+            Shortcut::CycleTabs { backwards } => {
+                self.core.cycle_tabs(backwards);
                 Ok(())
             }
-            Key::Character(c) if m.ctrl => match c.to_lowercase().as_str() {
-                "r" => {
-                    self.core.reload();
-                    Ok(())
-                }
-                "t" => self
-                    .core
-                    .open_tab("")
-                    .map(|_| self.core.focus_address_bar()),
-                "w" => self.core.close_active_tab(),
-                "l" => {
-                    self.core.focus_address_bar();
-                    Ok(())
-                }
-                _ => return false,
-            },
-            _ => return false,
+            Shortcut::NewTab => self
+                .core
+                .open_tab("")
+                .map(|_| self.core.focus_address_bar()),
+            Shortcut::CloseTab => self.core.close_active_tab(),
+            Shortcut::AddressBar => {
+                self.core.focus_address_bar();
+                Ok(())
+            }
         };
         if let Err(e) = result {
             eprintln!("[nexus] {e}");
@@ -505,7 +571,22 @@ impl ApplicationHandler<Wake> for App {
     }
 }
 
+/// Memoria residente actual y pico en MB (solo Linux, de /proc/self/status).
+fn memory_mb() -> (Option<u64>, Option<u64>) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let field = |name: &str| {
+        status
+            .lines()
+            .find(|l| l.starts_with(name))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|kb| kb.parse::<u64>().ok())
+            .map(|kb| kb / 1024)
+    };
+    (field("VmRSS:"), field("VmHWM:"))
+}
+
 fn main() {
+    START.get_or_init(Instant::now);
     let args = parse_args();
     let event_loop = EventLoop::<Wake>::with_user_event()
         .build()
@@ -525,6 +606,55 @@ fn main() {
 mod tests {
     use super::*;
     use winit::keyboard::SmolStr;
+
+    #[test]
+    fn altgr_del_teclado_espanol_no_dispara_atajos() {
+        let m = |ctrl, alt, shift| Modifiers {
+            ctrl,
+            alt,
+            shift,
+            meta: false,
+        };
+        let ch = |s: &str| Key::Character(SmolStr::new(s));
+        // Atajos normales.
+        assert_eq!(
+            shortcut_for(&ch("t"), m(true, false, false)),
+            Some(Shortcut::NewTab)
+        );
+        assert_eq!(
+            shortcut_for(&ch("W"), m(true, false, true)),
+            Some(Shortcut::CloseTab)
+        );
+        assert_eq!(
+            shortcut_for(&Key::Named(NamedKey::ArrowLeft), m(false, true, false)),
+            Some(Shortcut::Back)
+        );
+        // AltGr (Ctrl+Alt en Windows): texto, nunca atajo.
+        for c in [
+            "@", "#", "€", "[", "]", "{", "}", "\\", "|", "~", "t", "w", "l", "r",
+        ] {
+            assert_eq!(
+                shortcut_for(&ch(c), m(true, true, false)),
+                None,
+                "AltGr+{c}"
+            );
+        }
+        assert_eq!(
+            shortcut_for(&Key::Named(NamedKey::ArrowLeft), m(true, true, false)),
+            None
+        );
+        // Letras sin Ctrl: texto.
+        assert_eq!(shortcut_for(&ch("ñ"), m(false, false, false)), None);
+        // El texto de AltGr se manda tal cual a la página.
+        assert_eq!(
+            key_action(&ch("@"), Some("@"), true),
+            KeyAction::Send("@".into())
+        );
+        assert_eq!(
+            key_action(&ch("€"), Some("€"), true),
+            KeyAction::Send("€".into())
+        );
+    }
 
     #[test]
     fn acentos_ene_y_codigos_alt() {

@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><title>Nexus tooltip</title>
+<style>
+/* Texto de ayuda (title) junto al ratón. No recibe ratón ni teclado: el núcleo
+   solo la coloca y la esconde. */
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:#2a2f3a;color:#e7e9ee;
+  font:12.5px/18px "Inter","Segoe UI",system-ui,-apple-system,sans-serif}
+#t{height:100%;padding:5px 9px;border:1px solid #3d4452;white-space:pre-wrap;word-break:break-word;
+  overflow:hidden;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical}
+</style></head>
+<body><div id="t" role="tooltip"></div>
+<script>
+window.nexusTip = { show: function (text) { document.getElementById('t').textContent = text; } };
+</script>
+</body></html>

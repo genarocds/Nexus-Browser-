@@ -89,6 +89,41 @@ crates/
   escribe él mismo).
 - Aún no se dibujan: IME ni tooltips. Al soltarlos, Servo usa su respuesta por defecto.
 
+## Ventanas nuevas y tooltips
+
+- `target="_blank"` / `window.open`: Servo llama `request_create_new`. `ServoEngine` guarda la
+  petición y emite `EngineEvent::NewViewRequested`; el núcleo decide con
+  `open_requested_view` (pestaña nueva unida a su página de origen) o `deny_requested_view`
+  (`window.open` devuelve `null`).
+- Bloqueo de emergentes (Servo 0.9 no lo trae): solo si la pestaña recibió un clic o una tecla
+  hace menos de `POPUP_ACTIVATION` (5 s); cada interacción se gasta en una ventana y se pierde
+  al cargar otro documento. Las vistas privilegiadas nunca abren ventanas.
+- Al cerrar una pestaña abierta así, si estaba activa, se vuelve a la de origen (`openers`).
+- Tooltips: Servo 0.9 solo pide el del `alt` de las imágenes (control `Tooltip`). Para `title`,
+  con el ratón quieto `TOOLTIP_DELAY` el núcleo consulta a la vista bajo el puntero con
+  `query_text` (`title_query_script`). Se dibujan en la vista privilegiada `tooltip.html`, que no
+  recibe ratón ni teclado.
+- Pestaña vacía recién abierta: una navegación antes de que termine `about:blank` se guarda y se
+  hace al terminar (o tras `FRESH_TAB_TIMEOUT`), porque la carga inicial la pisaba.
+
+## Seguridad
+
+- `nexus.internal` solo responde a vistas privilegiadas; el resto recibe 403 (también dentro de
+  un `<iframe>`). El canal `/ipc` además exige que el documento que lo llama sea de
+  `nexus.internal` (referrer).
+- Las vistas privilegiadas no pueden navegar fuera de `https://nexus.internal` ni por
+  `WebEngine::navigate` ni desde un script (`request_navigation`).
+- Las páginas no pueden navegar a `nexus.internal`, y una página `http(s)` no puede llevar a
+  `file://`. Lo que escribe el usuario en la barra no pasa por esa regla.
+- El núcleo ignora mensajes de vistas que no sean la interfaz o la de diálogos, y solo acepta la
+  respuesta del control que se muestra. Los mensajes se leen con tipos (`serde`); lo que no
+  se entiende se descarta o cancela.
+- Todo texto de páginas que llega a la interfaz o a los diálogos se pone con `textContent` o
+  pasa por `esc()`; los datos van como JSON (`serde_json`).
+- Historial: no se guardan `about:`, `data:` ni `nexus.internal`, y se quitan usuario y
+  contraseña de la URL (`history_url`). `secure_delete`, `delete_url` y `clear` (con
+  `wal_checkpoint`) no dejan el texto borrado en `history.db` ni en `history.db-wal`.
+
 ## Entrada
 
 `BrowserCore::handle_input` manda el ratón a la vista que está bajo el puntero

@@ -45,8 +45,31 @@ Atajos: `Ctrl+T` pestaña nueva · `Ctrl+W` cerrar · `Ctrl+Tab` / `Ctrl+Shift+T
 - **Selector de archivos** (`<input type=file>`): el diálogo nativo del sistema (Windows; en
   Linux, el portal del escritorio). Si el sistema no tiene portal, se cancela sin colgarse.
 
-Falta todavía: IME de idiomas asiáticos, tooltips (`title`) y enlaces que abren ventana nueva
-(`target=_blank`, `window.open`).
+- **Enlaces `target="_blank"` y `window.open`**: abren una pestaña de Nexus. Bloqueador de
+  ventanas emergentes: solo se abren si hubo un clic o una tecla del usuario en la página hace
+  menos de 5 s, y cada interacción vale para una sola ventana. Al cerrar esa pestaña se vuelve
+  a la que la abrió.
+- **Tooltips**: el texto `title` de páginas y botones de la interfaz (al dejar el ratón quieto
+  medio segundo) y el `alt` de las imágenes.
+- **Teclado español**: teclas muertas, ñ, códigos Alt y AltGr (`@ # € [ ] { } \ | ~`), que
+  nunca disparan atajos.
+
+### Estado por función (Linux / Windows)
+
+| Función | Linux | Windows |
+|---|---|---|
+| Pestañas, navegación, historial con búsqueda, sugerencias | ✅ Probado (automático + ventana real) | ✅ Probado a mano (2 PCs) |
+| Copiar/pegar, cursor, rueda | ✅ Probado | ✅ Probado a mano |
+| Acentos, ñ, códigos Alt, AltGr | ✅ Probado (automático) | ⚠️ Compila en CI; falta prueba a mano |
+| Diálogos, `<select>`, menú contextual, color | ✅ Probado (automático + ventana real) | ⚠️ Compila en CI; falta prueba a mano |
+| Selector de archivos | ✅ Probado (automático); diálogo real depende del portal | ⚠️ Diálogo nativo sin probar a mano |
+| `target="_blank"`, `window.open`, bloqueo de emergentes | ✅ Probado (automático) | ⚠️ Falta prueba a mano |
+| Tooltips | ✅ Probado (automático) | ⚠️ Falta prueba a mano |
+| Seguridad de `nexus.internal` y navegación | ✅ Probado (automático) | — (mismo código) |
+| IME asiático, barra de estado (URL del enlace), descargas, AdBlock | ❌ Pendiente | ❌ Pendiente |
+
+Rendimiento medido (Linux, Xvfb, sin GPU): ver `docs/ROADMAP.md` → "Rendimiento".
+Para repetirlo: `scripts/bench.sh debug|release [corridas]`.
 
 ![Diálogo confirm()](docs/img/servo-dialog-linux.png)
 ![Lista select abierta y opción elegida](docs/img/servo-select-linux.png)
@@ -71,6 +94,8 @@ cargo test --workspace
 # Navegador con Servo (primera compilación ~10 min; SpiderMonkey viene precompilado)
 cargo run -p nexus-desktop-servo --features servo -- https://servo.org
 cargo run -p nexus-desktop-servo --features servo -- URL1 URL2 --screenshot ventana.png
+cargo run -p nexus-desktop-servo --features servo -- URL --bench   # mide arranque/carga/memoria
+scripts/bench.sh release 5                                         # mediana de 5 corridas
 cargo test -p nexus-engine-servo -p nexus-desktop-servo \
   --features nexus-engine-servo/servo,nexus-desktop-servo/servo
 

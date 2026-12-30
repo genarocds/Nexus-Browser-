@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 
 use nexus_engine::{
     ClipboardAction, Control, ControlId, ControlResponse, Cursor, EngineEvent, InputEvent,
-    MenuAction, MenuItem, Modifiers, PixelSize, Rect, Rgb, ViewId, WebEngine, INTERNAL_ORIGIN,
+    MenuAction, MenuItem, Modifiers, NewViewRequest, PixelSize, Rect, Rgb, ViewId, WebEngine,
+    INTERNAL_ORIGIN,
 };
 use nexus_storage::History;
 use nexus_tabs::{Security, TabStrip};
@@ -34,6 +35,67 @@ pub const CHROME_PATH: &str = "/chrome.html";
 /// Página de los diálogos y listas, servida en `INTERNAL_ORIGIN/overlay.html`.
 pub const OVERLAY_HTML: &str = include_str!("../chrome/overlay.html");
 pub const OVERLAY_PATH: &str = "/overlay.html";
+/// Página de los tooltips (`title`), servida en `INTERNAL_ORIGIN/tooltip.html`.
+pub const TOOLTIP_HTML: &str = include_str!("../chrome/tooltip.html");
+pub const TOOLTIP_PATH: &str = "/tooltip.html";
+pub const TOOLTIP_MAX_WIDTH_CSS: f32 = 360.0;
+pub const TOOLTIP_LINE_CSS: f32 = 18.0;
+/// Tiempo con el ratón quieto antes de buscar el `title` bajo el puntero.
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
+/// El tooltip que no viene de Servo (atributo `title`) usa este id.
+const TITLE_TOOLTIP: ControlId = ControlId(u64::MAX);
+
+/// Script que devuelve el `title` del elemento en (x, y) o de su ancestro más
+/// cercano, en píxeles CSS de la vista. Servo 0.9 solo pide tooltips para el
+/// `alt` de las imágenes, no para `title`.
+pub fn title_query_script(x: f32, y: f32) -> String {
+    format!(
+        "(function (x, y) {{ var e = document.elementFromPoint(x, y); \
+         for (; e && e.nodeType === 1; e = e.parentElement) {{ \
+         var t = e.getAttribute('title'); if (t && t.trim()) return t; }} \
+         return null; }})({x:.1}, {y:.1})"
+    )
+}
+
+/// El ratón quieto sobre una vista, para el tooltip de `title`.
+#[derive(Debug, Clone, Copy)]
+struct Hover {
+    since: Instant,
+    view: ViewId,
+    /// Punto en píxeles CSS de la vista.
+    css: (f32, f32),
+    query: Option<u64>,
+}
+
+/// Dónde va un tooltip: debajo y a la derecha del puntero, dentro de la ventana.
+/// El tamaño se estima por el texto (12.5 px ≈ 7 px por carácter, hasta 4 líneas).
+pub fn tooltip_rect(text: &str, pointer: (f32, f32), window: PixelSize, scale: f32) -> Rect {
+    let px = |css: f32| (css * scale).round() as i32;
+    let chars = text.chars().count().max(1) as f32;
+    let one_line = chars * 7.0 + 20.0;
+    let width = one_line.clamp(40.0, TOOLTIP_MAX_WIDTH_CSS);
+    let explicit = text.lines().count().max(1) as f32;
+    let lines = (one_line / TOOLTIP_MAX_WIDTH_CSS)
+        .ceil()
+        .max(explicit)
+        .min(4.0);
+    let (w, h) = (px(width), px(lines * TOOLTIP_LINE_CSS + 12.0));
+    let (ww, wh) = (window.width as i32, window.height as i32);
+    let mut x = pointer.0 as i32 + px(12.0);
+    let mut y = pointer.1 as i32 + px(20.0);
+    if y + h > wh {
+        y = pointer.1 as i32 - h - px(8.0);
+    }
+    if x + w > ww {
+        x = ww - w;
+    }
+    Rect {
+        x: x.max(0),
+        y: y.max(0),
+        width: w.min(ww).max(1) as u32,
+        height: h.min(wh).max(1) as u32,
+    }
+}
 /// Medidas de los controles en píxeles CSS (deben cuadrar con overlay.html).
 pub const DIALOG_WIDTH_CSS: f32 = 440.0;
 pub const DIALOG_HEIGHT_CSS: f32 = 180.0;
@@ -43,6 +105,10 @@ pub const SELECT_GROUP_CSS: f32 = 26.0;
 pub const SELECT_FOOTER_CSS: f32 = 45.0;
 pub const SELECT_MAX_CSS: f32 = 320.0;
 pub const SELECT_MIN_WIDTH_CSS: f32 = 180.0;
+/// Una página solo puede abrir una pestaña (`target="_blank"`, `window.open`)
+/// si el usuario hizo clic o pulsó una tecla en ella hace menos de esto. Cada
+/// interacción vale para una sola pestaña. Servo 0.9 no bloquea ventanas emergentes.
+pub const POPUP_ACTIVATION: Duration = Duration::from_secs(5);
 pub const MENU_WIDTH_CSS: f32 = 250.0;
 pub const MENU_ROW_CSS: f32 = 30.0;
 pub const MENU_SEPARATOR_CSS: f32 = 9.0;
@@ -121,6 +187,15 @@ pub fn parse_color_hex(s: &str) -> Option<Rgb> {
     })
 }
 
+/// Controles que no usan la vista de diálogos: los tooltips van en su propia
+/// vista y el selector de archivos es el diálogo del sistema.
+fn uses_overlay(control: &Control) -> bool {
+    !matches!(
+        control,
+        Control::Tooltip { .. } | Control::FilePicker { .. }
+    )
+}
+
 /// Controles que se cierran con un clic fuera, sin cambiar nada.
 fn is_popup(control: &Control) -> bool {
     matches!(
@@ -152,6 +227,9 @@ pub const MAX_PANEL_CSS: f32 = 480.0;
 /// Por eso cada cambio de URL o de título deja la pestaña pendiente, y se guarda la
 /// pareja (URL, título) que tenga la pestaña cuando pasa este tiempo sin cambios.
 pub const TITLE_SETTLE: Duration = Duration::from_millis(300);
+/// Plazo máximo para esperar que una pestaña vacía termine de cargar `about:blank`
+/// antes de hacer la navegación que se le pidió.
+pub const FRESH_TAB_TIMEOUT: Duration = Duration::from_secs(1);
 /// Cuántas sugerencias del historial se muestran.
 pub const SUGGESTION_LIMIT: usize = 6;
 
@@ -410,8 +488,9 @@ fn overlay_json(c: &OpenControl, url: &str) -> String {
             state.kind = "color";
             state.color = Some(color_hex(current.unwrap_or(Rgb { r: 0, g: 0, b: 0 })));
         }
-        // Lo abre la ventana con el diálogo del sistema; no llega aquí.
+        // Van en otra vista o en el diálogo del sistema; no llegan aquí.
         Control::FilePicker { .. } => state.kind = "file",
+        Control::Tooltip { .. } => state.kind = "tooltip",
     }
     serde_json::to_string(&state).expect("control serializable")
 }
@@ -512,8 +591,8 @@ pub fn control_rect(control: &Control, content: Rect, window: PixelSize, scale: 
             };
             (w, h, x, y)
         }
-        // El selector de archivos es el diálogo del sistema, no esta vista.
-        Control::FilePicker { .. } => (1, 1, content.x, content.y),
+        // Van en otra vista o en el diálogo del sistema, no en esta.
+        Control::FilePicker { .. } | Control::Tooltip { .. } => (1, 1, content.x, content.y),
     };
     let w = w.min(window.width as i32).max(1);
     let h = h.min(window.height as i32).max(1);
@@ -556,6 +635,21 @@ struct ChromeState<'a> {
 }
 
 /// Solo se guardan en el historial las páginas web y los archivos locales.
+/// La URL tal como se guarda en el historial: sin `usuario:clave@`, que nunca
+/// debe quedar escrito en disco. `None` si no se guarda.
+pub fn history_url(url: &str) -> Option<String> {
+    if !recordable(url) {
+        return None;
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Some(url.to_string());
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    Some(format!("{scheme}://{host}{tail}"))
+}
+
 fn recordable(url: &str) -> bool {
     let web = url.starts_with("http://") || url.starts_with("https://");
     (web || url.starts_with("file:")) && !url.starts_with(INTERNAL_ORIGIN)
@@ -594,6 +688,23 @@ pub struct BrowserCore<E: WebEngine> {
     overlay_synced: Option<ControlId>,
     /// Última posición del ratón (para colocar el menú contextual).
     pointer: Option<(f32, f32)>,
+    /// Último clic o tecla del usuario en cada pestaña (para permitir ventanas nuevas).
+    activations: HashMap<ViewId, Instant>,
+    /// Ventanas emergentes bloqueadas por pestaña.
+    blocked_popups: HashMap<ViewId, u32>,
+    /// Vista de tooltips y el que muestra ahora (con su texto y rectángulo).
+    tooltip_view: ViewId,
+    tooltip: Option<(ControlId, String, Rect)>,
+    /// Pestañas vacías que aún no terminan de cargar `about:blank`. Una
+    /// navegación hecha antes se perdería (la carga inicial la pisa), así que
+    /// se guarda en `queued_navigation` y se hace al terminar esa carga.
+    fresh_tabs: HashMap<ViewId, Instant>,
+    queued_navigation: HashMap<ViewId, String>,
+    hover: Option<Hover>,
+    next_query: u64,
+    /// Pestaña abierta por un enlace o `window.open` → la que la abrió. Al
+    /// cerrarla (si estaba activa) se vuelve a la de origen.
+    openers: HashMap<ViewId, ViewId>,
 }
 
 impl<E: WebEngine> BrowserCore<E> {
@@ -628,6 +739,21 @@ impl<E: WebEngine> BrowserCore<E> {
         let overlay = engine
             .create_privileged_view(&format!("{INTERNAL_ORIGIN}{OVERLAY_PATH}"), overlay_rect)?;
         engine.set_visible(overlay, false);
+        engine.register_internal_resource(
+            TOOLTIP_PATH,
+            "text/html; charset=utf-8",
+            TOOLTIP_HTML.as_bytes().to_vec(),
+        );
+        let tooltip_view = engine.create_privileged_view(
+            &format!("{INTERNAL_ORIGIN}{TOOLTIP_PATH}"),
+            Rect {
+                x: 0,
+                y: 0,
+                width: (TOOLTIP_MAX_WIDTH_CSS * scale) as u32,
+                height: (TOOLTIP_LINE_CSS * scale) as u32,
+            },
+        )?;
+        engine.set_visible(tooltip_view, false);
         let mut core = Self {
             engine,
             chrome,
@@ -652,6 +778,15 @@ impl<E: WebEngine> BrowserCore<E> {
             shown: None,
             overlay_synced: None,
             pointer: None,
+            activations: HashMap::new(),
+            blocked_popups: HashMap::new(),
+            tooltip_view,
+            tooltip: None,
+            fresh_tabs: HashMap::new(),
+            queued_navigation: HashMap::new(),
+            hover: None,
+            next_query: 0,
+            openers: HashMap::new(),
         };
         core.open_tab(start)?;
         Ok(core)
@@ -759,7 +894,7 @@ impl<E: WebEngine> BrowserCore<E> {
         let wanted = self
             .controls
             .iter()
-            .find(|c| Some(c.view) == active && !matches!(c.control, Control::FilePicker { .. }))
+            .find(|c| Some(c.view) == active && uses_overlay(&c.control))
             .cloned();
         let content = self.content_rect();
         match wanted {
@@ -850,6 +985,7 @@ impl<E: WebEngine> BrowserCore<E> {
             self.engine.set_visible(view, Some(view) == active);
         }
         self.dirty = true;
+        self.hide_tooltip();
         self.sync_controls();
     }
 
@@ -861,6 +997,9 @@ impl<E: WebEngine> BrowserCore<E> {
             normalize_input(input)
         };
         let view = self.engine.create_view(&url, self.content_rect())?;
+        if url == NEW_TAB_URL {
+            self.fresh_tabs.insert(view, Instant::now());
+        }
         let id = self.tabs.add(view, &url);
         self.show_only_active();
         Ok(id)
@@ -868,12 +1007,27 @@ impl<E: WebEngine> BrowserCore<E> {
 
     /// Cierra una pestaña. Si era la última, abre una nueva vacía.
     pub fn close_tab(&mut self, id: TabId) -> Result<()> {
+        let closing = self.tabs.tabs().iter().find(|t| t.id == id).map(|t| t.view);
+        let was_active = closing.is_some() && closing == self.active_view();
+        // Si la abrió otra pestaña que sigue abierta, se vuelve a ella.
+        let back_to = closing
+            .and_then(|v| self.openers.remove(&v))
+            .filter(|_| was_active)
+            .and_then(|o| self.tabs.tabs().iter().find(|t| t.view == o).map(|t| t.id));
         if let Some(view) = self.tabs.close(id) {
+            self.openers.retain(|_, opener| *opener != view);
+            if let Some(tab) = back_to {
+                self.tabs.activate(tab);
+            }
             self.engine.close_view(view);
             self.cursors.remove(&view);
             self.pending_titles.remove(&view);
             // El motor cancela los controles de la vista al cerrarla.
             self.controls.retain(|c| c.view != view);
+            self.activations.remove(&view);
+            self.blocked_popups.remove(&view);
+            self.fresh_tabs.remove(&view);
+            self.queued_navigation.remove(&view);
             if self.tabs.is_empty() {
                 self.open_tab("")?;
             }
@@ -907,7 +1061,16 @@ impl<E: WebEngine> BrowserCore<E> {
         }
         let url = normalize_input(input);
         if let Some(view) = self.active_view() {
-            self.engine.navigate(view, &url)?;
+            if self.fresh_tabs.contains_key(&view) {
+                self.queued_navigation.insert(view, url.clone());
+                if let Some(tab) = self.tabs.by_view_mut(view) {
+                    tab.url = url;
+                    tab.loading = true;
+                }
+                self.dirty = true;
+            } else {
+                self.engine.navigate(view, &url)?;
+            }
             self.focus_content();
         }
         Ok(())
@@ -1003,6 +1166,10 @@ impl<E: WebEngine> BrowserCore<E> {
         if let Some(p) = event.position() {
             self.pointer = Some(p);
         }
+        // Un tooltip se quita al hacer clic, girar la rueda o escribir.
+        if !matches!(event, InputEvent::MouseMove { .. }) {
+            self.hide_tooltip();
+        }
         let target = match event.position() {
             // Un diálogo o lista abierta va encima de todo.
             Some((x, y)) if shown.is_some_and(|(_, r)| r.contains(x, y)) => {
@@ -1037,6 +1204,7 @@ impl<E: WebEngine> BrowserCore<E> {
             }
         };
         let Some((view, rect, region)) = target else {
+            self.hover = None;
             return;
         };
         if event.position().is_some() {
@@ -1046,8 +1214,107 @@ impl<E: WebEngine> BrowserCore<E> {
         {
             self.set_keyboard(region);
         }
+        let user_gesture = matches!(
+            event,
+            InputEvent::MouseButton { pressed: true, .. }
+                | InputEvent::Key {
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+        );
+        if user_gesture && region == KeyboardTarget::Content {
+            self.activations.insert(view, Instant::now());
+        }
+        // Al mover el ratón se quita el tooltip de `title` y se vuelve a esperar.
+        if let InputEvent::MouseMove { x, y } = event {
+            if self.tooltip.as_ref().is_some_and(|t| t.0 == TITLE_TOOLTIP) {
+                self.hide_tooltip();
+            }
+            self.hover = (region != KeyboardTarget::Overlay).then(|| Hover {
+                since: Instant::now(),
+                view,
+                css: (
+                    (x - rect.x as f32) / self.scale,
+                    (y - rect.y as f32) / self.scale,
+                ),
+                query: None,
+            });
+        } else {
+            self.hover = None;
+        }
         let event = event.translated(rect.x as f32, rect.y as f32);
         self.engine.handle_input(view, event);
+    }
+
+    /// El tooltip que se ve ahora: texto y rectángulo en la ventana.
+    pub fn shown_tooltip(&self) -> Option<(&str, Rect)> {
+        self.tooltip.as_ref().map(|(_, t, r)| (t.as_str(), *r))
+    }
+
+    pub fn tooltip_view(&self) -> ViewId {
+        self.tooltip_view
+    }
+
+    fn show_tooltip(&mut self, id: ControlId, text: String) {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return self.hide_tooltip();
+        }
+        let pointer = self.pointer.unwrap_or((0.0, 0.0));
+        let rect = tooltip_rect(&text, pointer, self.size, self.scale);
+        let json = serde_json::to_string(&text).expect("texto serializable");
+        self.engine.evaluate_script(
+            self.tooltip_view,
+            &format!("window.nexusTip && nexusTip.show({json})"),
+        );
+        self.engine.set_view_rect(self.tooltip_view, rect);
+        self.engine.set_visible(self.tooltip_view, true);
+        self.tooltip = Some((id, text, rect));
+        self.dirty = true;
+    }
+
+    fn hide_tooltip(&mut self) {
+        if self.tooltip.take().is_some() {
+            self.engine.set_visible(self.tooltip_view, false);
+            self.dirty = true;
+        }
+    }
+
+    /// Ventanas emergentes que se le bloquearon a la pestaña de `view`.
+    pub fn blocked_popups(&self, view: ViewId) -> u32 {
+        self.blocked_popups.get(&view).copied().unwrap_or(0)
+    }
+
+    /// `target="_blank"` / `window.open`: pestaña nueva al lado, si hubo un
+    /// clic o una tecla reciente en la página (y se gasta); si no, se bloquea.
+    fn on_new_view_requested(&mut self, opener: ViewId, request: NewViewRequest) {
+        let is_tab = self.tabs.tabs().iter().any(|t| t.view == opener);
+        let activated = self
+            .activations
+            .get(&opener)
+            .is_some_and(|t| t.elapsed() < POPUP_ACTIVATION);
+        if !is_tab || !activated {
+            self.engine.deny_requested_view(request);
+            if is_tab {
+                *self.blocked_popups.entry(opener).or_insert(0) += 1;
+                eprintln!("[nexus] ventana emergente bloqueada (sin clic ni tecla del usuario)");
+            }
+            return;
+        }
+        self.activations.remove(&opener);
+        match self
+            .engine
+            .open_requested_view(request, self.content_rect())
+        {
+            Ok(view) => {
+                self.openers.insert(view, opener);
+                self.tabs.add(view, NEW_TAB_URL);
+                self.show_only_active();
+                self.focus_content();
+            }
+            Err(e) => eprintln!("[nexus] no se pudo abrir la pestaña nueva: {e}"),
+        }
     }
 
     /// Atiende un mensaje de la interfaz. Se ignoran los de otras vistas.
@@ -1116,6 +1383,40 @@ impl<E: WebEngine> BrowserCore<E> {
         }
     }
 
+    /// Con el ratón quieto `TOOLTIP_DELAY`, pregunta a la vista por el `title`.
+    fn ask_title_tooltip(&mut self) {
+        let Some(hover) = self.hover.as_mut() else {
+            return;
+        };
+        if hover.query.is_some() || hover.since.elapsed() < TOOLTIP_DELAY || self.tooltip.is_some()
+        {
+            return;
+        }
+        self.next_query += 1;
+        hover.query = Some(self.next_query);
+        let (view, (x, y)) = (hover.view, hover.css);
+        self.engine
+            .query_text(view, &title_query_script(x, y), self.next_query);
+    }
+
+    /// Si `about:blank` no avisó a tiempo que terminó, navega igual.
+    fn flush_fresh_tabs(&mut self) {
+        let late: Vec<ViewId> = self
+            .fresh_tabs
+            .iter()
+            .filter(|(_, t)| t.elapsed() >= FRESH_TAB_TIMEOUT)
+            .map(|(v, _)| *v)
+            .collect();
+        for view in late {
+            self.fresh_tabs.remove(&view);
+            if let Some(url) = self.queued_navigation.remove(&view) {
+                if let Err(e) = self.engine.navigate(view, &url) {
+                    eprintln!("[nexus] no se pudo navegar: {e}");
+                }
+            }
+        }
+    }
+
     /// Guarda (URL, título) de las pestañas que llevan `TITLE_SETTLE` sin cambios.
     fn flush_pending_titles(&mut self) {
         let now = Instant::now();
@@ -1128,8 +1429,8 @@ impl<E: WebEngine> BrowserCore<E> {
         for view in ready {
             self.pending_titles.remove(&view);
             if let Some(tab) = self.tabs.by_view_mut(view) {
-                let (url, title) = (tab.url.clone(), tab.title.clone());
-                if recordable(&url) && !title.trim().is_empty() {
+                let title = tab.title.clone();
+                if let Some(url) = history_url(&tab.url).filter(|_| !title.trim().is_empty()) {
                     self.record(|h| h.update_title(&url, &title));
                 }
             }
@@ -1170,8 +1471,8 @@ impl<E: WebEngine> BrowserCore<E> {
     fn on_tab_event(&mut self, event: EngineEvent) {
         match event {
             EngineEvent::UrlChanged { view, url } => {
-                if recordable(&url) {
-                    self.record(|h| h.record_visit(&url));
+                if let Some(saved) = history_url(&url) {
+                    self.record(|h| h.record_visit(&saved));
                 }
                 if let Some(tab) = self.tabs.by_view_mut(view) {
                     tab.url = url;
@@ -1188,15 +1489,27 @@ impl<E: WebEngine> BrowserCore<E> {
                 }
             }
             EngineEvent::LoadStarted { view } => {
+                // La interacción del usuario es del documento: la página nueva no la hereda.
+                self.activations.remove(&view);
                 if let Some(tab) = self.tabs.by_view_mut(view) {
                     tab.loading = true;
                 }
             }
             EngineEvent::LoadFinished { view } => {
-                if let Some(tab) = self.tabs.by_view_mut(view) {
+                self.fresh_tabs.remove(&view);
+                if let Some(url) = self.queued_navigation.remove(&view) {
+                    if let Err(e) = self.engine.navigate(view, &url) {
+                        eprintln!("[nexus] no se pudo navegar: {e}");
+                    }
+                } else if let Some(tab) = self.tabs.by_view_mut(view) {
                     tab.loading = false;
                 }
             }
+            EngineEvent::ControlShown {
+                id,
+                control: Control::Tooltip { text },
+                ..
+            } => self.show_tooltip(id, text),
             EngineEvent::ControlShown {
                 view,
                 id,
@@ -1216,6 +1529,22 @@ impl<E: WebEngine> BrowserCore<E> {
                 }
                 self.controls.push(OpenControl { view, id, control });
                 self.sync_controls();
+            }
+            EngineEvent::TextResult { view, query, text } => {
+                let current = self
+                    .hover
+                    .is_some_and(|h| h.view == view && h.query == Some(query));
+                if let (true, Some(text)) = (current, text) {
+                    self.show_tooltip(TITLE_TOOLTIP, text);
+                }
+            }
+            EngineEvent::NewViewRequested { opener, request } => {
+                self.on_new_view_requested(opener, request);
+            }
+            EngineEvent::ControlHidden { id, .. }
+                if self.tooltip.as_ref().is_some_and(|t| t.0 == id) =>
+            {
+                self.hide_tooltip();
             }
             EngineEvent::ControlHidden { id, .. } => {
                 self.controls.retain(|c| c.id != id);
@@ -1264,6 +1593,8 @@ impl<E: WebEngine> BrowserCore<E> {
             }
         }
         self.flush_pending_titles();
+        self.flush_fresh_tabs();
+        self.ask_title_tooltip();
         if self.dirty && self.chrome_ready {
             self.push_state();
         }
@@ -1620,5 +1951,20 @@ mod tests {
         assert!(!recordable("about:blank"));
         assert!(!recordable("https://nexus.internal/chrome.html"));
         assert!(!recordable("data:text/html,hola"));
+        // Usuario y contraseña de la URL nunca se guardan.
+        assert_eq!(
+            history_url("https://ana:clave@sitio.com:8443/a?b=1#c").as_deref(),
+            Some("https://sitio.com:8443/a?b=1#c")
+        );
+        assert_eq!(
+            history_url("http://u@x.org").as_deref(),
+            Some("http://x.org")
+        );
+        // Una @ en la ruta no es credencial.
+        assert_eq!(
+            history_url("https://x.org/@usuario").as_deref(),
+            Some("https://x.org/@usuario")
+        );
+        assert_eq!(history_url("about:blank"), None);
     }
 }

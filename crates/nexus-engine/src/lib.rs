@@ -96,7 +96,25 @@ pub enum EngineEvent {
         view: ViewId,
         id: ControlId,
     },
+    /// La página pide una vista nueva (`target="_blank"`, `window.open`). Hay que
+    /// aceptarla con [`WebEngine::open_requested_view`] o rechazarla con
+    /// [`WebEngine::deny_requested_view`]; mientras tanto el script espera.
+    NewViewRequested {
+        opener: ViewId,
+        request: NewViewRequest,
+    },
+    /// Resultado de [`WebEngine::query_text`]: el texto que devolvió el script,
+    /// o `None` si no devolvió una cadena o falló.
+    TextResult {
+        view: ViewId,
+        query: u64,
+        text: Option<String>,
+    },
 }
+
+/// Identifica una petición de vista nueva hecha por una página.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NewViewRequest(pub u64);
 
 /// Identifica un control abierto por una página.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -178,6 +196,11 @@ pub enum Control {
     ColorPicker {
         rect: Rect,
         current: Option<Rgb>,
+    },
+    /// Texto de ayuda (`title`) del elemento bajo el ratón. No se responde: el
+    /// motor avisa con `ControlHidden` cuando hay que quitarlo.
+    Tooltip {
+        text: String,
     },
     /// Selector de `<input type=file>`. Lo abre la ventana con el diálogo del sistema.
     FilePicker {
@@ -364,6 +387,9 @@ pub trait WebEngine {
     fn page_title(&self, view: ViewId) -> Option<String>;
     /// Ejecuta JavaScript en la vista (sin esperar el resultado).
     fn evaluate_script(&mut self, view: ViewId, script: &str);
+    /// Ejecuta `script` en la vista y entrega su valor (si es una cadena) con
+    /// [`EngineEvent::TextResult`] y el mismo `query`.
+    fn query_text(&mut self, view: ViewId, script: &str, query: u64);
 
     /// Tamaño de la superficie completa (la ventana).
     fn resize_surface(&mut self, size: PixelSize);
@@ -382,6 +408,11 @@ pub trait WebEngine {
     /// Responde un control abierto con [`EngineEvent::ControlShown`]. Ignora ids
     /// que ya no existen.
     fn respond_control(&mut self, id: ControlId, response: ControlResponse);
+    /// Crea la vista pedida con [`EngineEvent::NewViewRequested`]. La URL llega
+    /// después con `UrlChanged`. Error si la petición ya no existe.
+    fn open_requested_view(&mut self, request: NewViewRequest, rect: Rect) -> Result<ViewId>;
+    /// Rechaza la petición: para la página, `window.open` devuelve `null`.
+    fn deny_requested_view(&mut self, request: NewViewRequest);
     /// Compone las vistas visibles y muestra el cuadro.
     fn present(&mut self);
     /// Deja que el motor procese red, scripts y entrada pendientes.

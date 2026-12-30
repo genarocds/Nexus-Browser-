@@ -11,8 +11,8 @@ use http::{HeaderMap, StatusCode};
 use nexus_core::{NexusError, Result};
 use nexus_engine::{
     ClipboardAction, Control, ControlId, ControlResponse, Cursor, EngineEvent, InputEvent,
-    MenuAction, MenuItem, Modifiers, MouseButton, PixelSize, Rect, Rgb, SelectOption, ViewId,
-    Waker, WebEngine, INTERNAL_HOST, IPC_PATH,
+    MenuAction, MenuItem, Modifiers, MouseButton, NewViewRequest, PixelSize, Rect, Rgb,
+    SelectOption, ViewId, Waker, WebEngine, INTERNAL_HOST, IPC_PATH,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use servo::{
@@ -75,6 +75,10 @@ struct Shared {
     /// el valor por defecto) cuando se sueltan, así que hay que guardarlos.
     controls: RefCell<Vec<OpenControl>>,
     next_control: Cell<u64>,
+    /// Peticiones de vista nueva esperando decisión. Si se sueltan, Servo
+    /// responde "no" (la página recibe `null` de `window.open`).
+    new_views: RefCell<Vec<(NewViewRequest, servo::CreateNewWebViewRequest)>>,
+    next_new_view: Cell<u64>,
 }
 
 struct OpenControl {
@@ -128,8 +132,7 @@ fn from_menu_action(a: MenuAction) -> servo::ContextMenuAction {
 }
 
 /// Traduce un control de Servo al tipo neutral. `None` para los que Nexus aún
-/// no dibuja (IME, tooltip): al soltarlos, Servo responde solo con el valor
-/// por defecto.
+/// no dibuja (IME): al soltarlos, Servo responde solo con el valor por defecto.
 fn to_control(control: &servo::EmbedderControl) -> Option<Control> {
     use servo::{EmbedderControl as E, SelectElementOptionOrOptgroup as O, SimpleDialog as D};
     Some(match control {
@@ -191,6 +194,9 @@ fn to_control(control: &servo::EmbedderControl) -> Option<Control> {
                 g: c.green,
                 b: c.blue,
             }),
+        },
+        E::Tooltip(t) => Control::Tooltip {
+            text: t.text.clone(),
         },
         E::FilePicker(f) => Control::FilePicker {
             multiple: f.allow_select_multiple(),
@@ -279,6 +285,17 @@ impl Delegate {
             return;
         }
         if url.path() == IPC_PATH {
+            // Además de venir de una vista privilegiada, el documento que manda el
+            // mensaje tiene que ser de nexus.internal (defensa en profundidad).
+            let from_internal = load
+                .request()
+                .referrer_url
+                .as_ref()
+                .is_some_and(|r| is_internal(r.as_url()));
+            if !from_internal {
+                respond(load, StatusCode::FORBIDDEN, "text/plain", Vec::new());
+                return;
+            }
             if let Some((_, m)) = url.query_pairs().find(|(k, _)| k == "m") {
                 self.push(EngineEvent::Message {
                     view: self.view,
@@ -296,7 +313,34 @@ impl Delegate {
     }
 }
 
+/// `https://nexus.internal/...`
+fn is_internal(url: &Url) -> bool {
+    url.scheme() == "https" && url.host_str() == Some(INTERNAL_HOST)
+}
+
 impl WebViewDelegate for Delegate {
+    fn request_navigation(&self, webview: WebView, request: servo::NavigationRequest) {
+        // Solo llegan aquí las navegaciones que inicia una página (enlaces,
+        // location, formularios), no las de la barra de direcciones.
+        let privileged = self.shared.privileged.borrow().contains(&self.view);
+        let from_web = webview
+            .url()
+            .is_some_and(|u| matches!(u.scheme(), "http" | "https"));
+        let deny = if privileged {
+            // La interfaz y las vistas de diálogos nunca salen de nexus.internal: una
+            // página externa en una vista privilegiada heredaría el canal IPC.
+            !is_internal(&request.url)
+        } else {
+            // Una web no puede llevar a archivos locales ni a la interfaz.
+            (from_web && request.url.scheme() == "file") || is_internal(&request.url)
+        };
+        if deny {
+            eprintln!("[nexus] navegación bloqueada: {}", request.url);
+            request.deny();
+        } else {
+            request.allow();
+        }
+    }
     fn notify_url_changed(&self, _: WebView, url: Url) {
         self.push(EngineEvent::UrlChanged {
             view: self.view,
@@ -326,6 +370,19 @@ impl WebViewDelegate for Delegate {
         self.push(EngineEvent::CursorChanged {
             view: self.view,
             cursor: to_cursor(cursor),
+        });
+    }
+    fn request_create_new(&self, _: WebView, request: servo::CreateNewWebViewRequest) {
+        // La interfaz y la vista de diálogos no abren ventanas.
+        if self.shared.privileged.borrow().contains(&self.view) {
+            return;
+        }
+        let id = NewViewRequest(self.shared.next_new_view.get());
+        self.shared.next_new_view.set(id.0 + 1);
+        self.shared.new_views.borrow_mut().push((id, request));
+        self.push(EngineEvent::NewViewRequested {
+            opener: self.view,
+            request: id,
         });
     }
     fn show_embedder_control(&self, _: WebView, control: servo::EmbedderControl) {
@@ -376,6 +433,13 @@ enum Surface {
     Window(Rc<WindowRenderingContext>),
     /// Sin ventana (pruebas): todas las vistas comparten un contexto en memoria.
     Software(Rc<SoftwareRenderingContext>),
+}
+
+/// De dónde sale una vista nueva.
+enum Source {
+    Url(Url),
+    /// Pedida por una página (`window.open`, `target="_blank"`).
+    Request(servo::CreateNewWebViewRequest),
 }
 
 struct View {
@@ -513,6 +577,10 @@ impl ServoEngine {
 
     fn add_view(&mut self, url: &str, rect: Rect, privileged: bool) -> Result<ViewId> {
         let url = Url::parse(url).map_err(|_| NexusError::InvalidUrl(url.to_string()))?;
+        self.build_view(Source::Url(url), rect, privileged)
+    }
+
+    fn build_view(&mut self, source: Source, rect: Rect, privileged: bool) -> Result<ViewId> {
         let id = ViewId(self.next_id);
         self.next_id += 1;
         if privileged {
@@ -536,12 +604,15 @@ impl ServoEngine {
                 (Rc::new(ctx) as Rc<dyn RenderingContext>, None)
             }
         };
-        let mut builder = WebViewBuilder::new(&self.servo, ctx);
+        let mut builder = match source {
+            Source::Url(url) => WebViewBuilder::new(&self.servo, ctx).url(url),
+            // La vista nueva queda unida a su página de origen (window.opener).
+            Source::Request(request) => request.builder(ctx),
+        };
         if !privileged {
             builder = builder.user_content_manager(self.page_content.clone());
         }
         let webview = builder
-            .url(url)
             .hidpi_scale_factor(Scale::new(self.scale))
             .delegate(delegate)
             .build();
@@ -767,6 +838,11 @@ impl WebEngine for ServoEngine {
 
     fn navigate(&mut self, view: ViewId, url: &str) -> Result<()> {
         let url = Url::parse(url).map_err(|_| NexusError::InvalidUrl(url.to_string()))?;
+        if self.shared.privileged.borrow().contains(&view) && !is_internal(&url) {
+            return Err(NexusError::Engine(format!(
+                "una vista privilegiada no puede ir a {url}"
+            )));
+        }
         self.view(view)?.webview.load(url);
         Ok(())
     }
@@ -809,6 +885,23 @@ impl WebEngine for ServoEngine {
         if let Some(v) = self.views.get(&view) {
             v.webview.evaluate_javascript(script, |_| {});
         }
+    }
+
+    fn query_text(&mut self, view: ViewId, script: &str, query: u64) {
+        let Some(v) = self.views.get(&view) else {
+            return;
+        };
+        let shared = self.shared.clone();
+        v.webview.evaluate_javascript(script, move |result| {
+            let text = match result {
+                Ok(servo::JSValue::String(s)) => Some(s),
+                _ => None,
+            };
+            shared
+                .events
+                .borrow_mut()
+                .push(EngineEvent::TextResult { view, query, text });
+        });
     }
 
     fn resize_surface(&mut self, size: PixelSize) {
@@ -882,6 +975,26 @@ impl WebEngine for ServoEngine {
                 self.evaluate_script(open.view, COLOR_EVENTS_FIX);
             }
         }
+    }
+
+    fn open_requested_view(&mut self, request: NewViewRequest, rect: Rect) -> Result<ViewId> {
+        let found = {
+            let mut pending = self.shared.new_views.borrow_mut();
+            let pos = pending.iter().position(|(id, _)| *id == request);
+            pos.map(|i| pending.remove(i).1)
+        };
+        let servo_request = found.ok_or_else(|| {
+            NexusError::Engine(format!("petición de vista inexistente: {request:?}"))
+        })?;
+        self.build_view(Source::Request(servo_request), rect, false)
+    }
+
+    fn deny_requested_view(&mut self, request: NewViewRequest) {
+        // Al soltarla, Servo responde que no.
+        self.shared
+            .new_views
+            .borrow_mut()
+            .retain(|(id, _)| *id != request);
     }
 
     fn present(&mut self) {

@@ -60,6 +60,11 @@ cargo clippy -p nexus-engine-servo -p nexus-desktop-servo \
   física. Los códigos Alt (Alt+164 = ñ) traen el texto al SOLTAR Alt: se manda como pulsación
   completa. En Linux el texto también llega al soltar cualquier tecla: no reenviarlo (duplica letras).
   Ver `key_action` en `apps/desktop-servo/src/main.rs`; depurar con `NEXUS_DEBUG_KEYS=1`.
+- Historial: Servo avisa `UrlChanged` y `TitleChanged` en cualquier orden, y `page_title` puede
+  estar desactualizado al llegar la URL. El título se guarda cuando la pareja lleva
+  `TITLE_SETTLE` (300 ms) sin cambiar. En pruebas, `wait_title` espera ese tiempo (ritmo humano).
+  Ver el orden de eventos con `NEXUS_DEBUG_EVENTS=1`. Repetir pruebas intermitentes ~30 veces
+  con el binario de `target/debug/deps/browser-*` antes de darlas por buenas.
 - Copiar/pegar: Servo necesita `InputEvent::EditingAction(ClipboardAction)`; las teclas
   Ctrl+C/V solas no hacen nada. `BrowserCore::handle_input` las convierte.
 - Cursor: sin ventana (`SoftwareRenderingContext`) Servo 0.9 solo informa `Default`; con ventana

@@ -548,6 +548,10 @@ impl WebEngine for ServoEngine {
             .is_some_and(|v| v.webview.can_go_forward())
     }
 
+    fn page_title(&self, view: ViewId) -> Option<String> {
+        self.views.get(&view).and_then(|v| v.webview.page_title())
+    }
+
     fn evaluate_script(&mut self, view: ViewId, script: &str) {
         if let Some(v) = self.views.get(&view) {
             v.webview.evaluate_javascript(script, |_| {});

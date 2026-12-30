@@ -14,6 +14,7 @@ use surfman as _;
 
 use nexus_core::{normalize_input, Result, TabId};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use nexus_engine::{
     ClipboardAction, Cursor, EngineEvent, InputEvent, Modifiers, PixelSize, Rect, ViewId,
@@ -32,6 +33,12 @@ pub const CHROME_HEIGHT_CSS: f32 = 84.0;
 pub const NEW_TAB_URL: &str = "about:blank";
 /// Altura máxima del panel de sugerencias, en píxeles CSS.
 pub const MAX_PANEL_CSS: f32 = 480.0;
+/// Espera antes de guardar el título de una página en el historial.
+/// Servo avisa la URL nueva y el título nuevo en cualquier orden (sobre todo al ir
+/// atrás/adelante), y `page_title` puede estar desactualizado cuando llega la URL.
+/// Por eso cada cambio de URL o de título deja la pestaña pendiente, y se guarda la
+/// pareja (URL, título) que tenga la pestaña cuando pasa este tiempo sin cambios.
+pub const TITLE_SETTLE: Duration = Duration::from_millis(300);
 /// Cuántas sugerencias del historial se muestran.
 pub const SUGGESTION_LIMIT: usize = 6;
 
@@ -169,6 +176,8 @@ pub struct BrowserCore<E: WebEngine> {
     hovered: Option<ViewId>,
     cursors: HashMap<ViewId, Cursor>,
     last_cursor: Cursor,
+    /// Pestañas con URL o título recién cambiados, esperando `TITLE_SETTLE`.
+    pending_titles: HashMap<ViewId, Instant>,
 }
 
 impl<E: WebEngine> BrowserCore<E> {
@@ -206,6 +215,7 @@ impl<E: WebEngine> BrowserCore<E> {
             hovered: None,
             cursors: HashMap::new(),
             last_cursor: Cursor::Default,
+            pending_titles: HashMap::new(),
         };
         core.open_tab(start)?;
         Ok(core)
@@ -292,6 +302,7 @@ impl<E: WebEngine> BrowserCore<E> {
         if let Some(view) = self.tabs.close(id) {
             self.engine.close_view(view);
             self.cursors.remove(&view);
+            self.pending_titles.remove(&view);
             if self.tabs.is_empty() {
                 self.open_tab("")?;
             }
@@ -480,6 +491,26 @@ impl<E: WebEngine> BrowserCore<E> {
         Ok(())
     }
 
+    /// Guarda (URL, título) de las pestañas que llevan `TITLE_SETTLE` sin cambios.
+    fn flush_pending_titles(&mut self) {
+        let now = Instant::now();
+        let ready: Vec<ViewId> = self
+            .pending_titles
+            .iter()
+            .filter(|(_, t)| now.duration_since(**t) >= TITLE_SETTLE)
+            .map(|(v, _)| *v)
+            .collect();
+        for view in ready {
+            self.pending_titles.remove(&view);
+            if let Some(tab) = self.tabs.by_view_mut(view) {
+                let (url, title) = (tab.url.clone(), tab.title.clone());
+                if recordable(&url) && !title.trim().is_empty() {
+                    self.record(|h| h.update_title(&url, &title));
+                }
+            }
+        }
+    }
+
     /// Busca en el historial y manda las sugerencias a la interfaz.
     fn send_suggestions(&mut self, query: &str) {
         self.suggestions = match &self.history {
@@ -519,16 +550,16 @@ impl<E: WebEngine> BrowserCore<E> {
                 }
                 if let Some(tab) = self.tabs.by_view_mut(view) {
                     tab.url = url;
+                    // El título se guarda cuando URL y título dejen de cambiar.
+                    self.pending_titles.insert(view, Instant::now());
                 }
             }
             EngineEvent::TitleChanged { view, title } => {
                 let title = title.unwrap_or_default();
                 if let Some(tab) = self.tabs.by_view_mut(view) {
-                    let url = tab.url.clone();
-                    tab.title = title.clone();
-                    if recordable(&url) && !title.trim().is_empty() {
-                        self.record(|h| h.update_title(&url, &title));
-                    }
+                    tab.title = title;
+                    // No guardarlo ya: la URL de este título puede no haber llegado.
+                    self.pending_titles.insert(view, Instant::now());
                 }
             }
             EngineEvent::LoadStarted { view } => {
@@ -554,6 +585,18 @@ impl<E: WebEngine> BrowserCore<E> {
         let mut update = Update::default();
         self.engine.spin();
         for event in self.engine.drain_events() {
+            if std::env::var_os("NEXUS_DEBUG_EVENTS").is_some()
+                && !matches!(event, EngineEvent::FrameReady { .. })
+            {
+                let title = match &event {
+                    EngineEvent::UrlChanged { view, .. }
+                    | EngineEvent::TitleChanged { view, .. } => {
+                        format!(" [page_title={:?}]", self.engine.page_title(*view))
+                    }
+                    _ => String::new(),
+                };
+                eprintln!("[evento] {event:?}{title}");
+            }
             match event {
                 EngineEvent::FrameReady { .. } => update.redraw = true,
                 EngineEvent::Message { view, message } => self.handle_message(view, &message)?,
@@ -567,6 +610,7 @@ impl<E: WebEngine> BrowserCore<E> {
                 e => self.on_tab_event(e),
             }
         }
+        self.flush_pending_titles();
         if self.dirty && self.chrome_ready {
             self.push_state();
         }

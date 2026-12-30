@@ -238,6 +238,8 @@ pub trait WebEngine {
     fn reload(&mut self, view: ViewId);
     fn can_go_back(&self, view: ViewId) -> bool;
     fn can_go_forward(&self, view: ViewId) -> bool;
+    /// Título actual de la página de la vista.
+    fn page_title(&self, view: ViewId) -> Option<String>;
     /// Ejecuta JavaScript en la vista (sin esperar el resultado).
     fn evaluate_script(&mut self, view: ViewId, script: &str);
 

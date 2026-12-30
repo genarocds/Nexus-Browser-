@@ -66,7 +66,11 @@ El cursor llega como `EngineEvent::CursorChanged` y la ventana usa el de la vist
 
 ## Historial
 
-`UrlChanged` → `History::record_visit`, `TitleChanged` → `History::update_title`.
+`UrlChanged` → `History::record_visit` al instante. El título se guarda con
+`History::update_title` cuando la pareja (URL, título) de la pestaña lleva `TITLE_SETTLE`
+(300 ms) sin cambiar: Servo avisa la URL y el título en cualquier orden, sobre todo al ir
+atrás/adelante, y guardarlos al llegar ponía títulos en la página equivocada. Si se navega
+otra vez antes de 300 ms, la página anterior puede quedar sin título, pero nunca con uno ajeno.
 Solo `http`, `https` y `file`; nunca `nexus.internal`, `about:` ni `data:`.
 
 ## Reglas

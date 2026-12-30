@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use nexus_desktop_servo::{layout, BrowserCore, KeyboardTarget};
+use nexus_desktop_servo::{layout, BrowserCore, KeyboardTarget, TITLE_SETTLE};
 use nexus_engine::{InputEvent, Modifiers, PixelSize, Waker, WebEngine};
 use nexus_engine_servo::ServoEngine;
 use nexus_storage::History;
@@ -59,6 +59,13 @@ fn wait_title(core: &mut Core, title: &str) {
     wait(core, &format!("título {title}"), move |c| {
         active_title(c) == t && !c.tabs().active().unwrap().loading
     });
+    // Ritmo humano: dejar que URL y título se asienten y se guarden (TITLE_SETTLE)
+    // antes de la siguiente navegación.
+    let settled = Instant::now() + TITLE_SETTLE + Duration::from_millis(100);
+    while Instant::now() < settled {
+        core.process().expect("process");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn press(core: &mut Core, key: &str, code: &str) {
@@ -107,16 +114,23 @@ fn navegador_completo_con_servo() {
     wait_title(&mut core, "Página B");
 
     // --- Historial ---
+    // URL y título se guardan juntos cuando dejan de cambiar (TITLE_SETTLE).
+    wait(&mut core, "historial con cada página y su título", |c| {
+        let all = c.history().unwrap().search("", 10).unwrap();
+        all.len() == 2
+            && all.iter().all(|e| {
+                let letter = e.url.rsplit('/').next().unwrap().trim_end_matches(".html");
+                e.title == format!("Página {}", letter.to_uppercase())
+            })
+    });
     let h = core.history().unwrap();
     let found = h.search("Página B", 10).unwrap();
     assert!(
-        found
-            .iter()
-            .any(|e| e.url.ends_with("b.html") && e.title == "Página B"),
-        "historial sin la página B: {found:?}"
+        found.iter().any(|e| e.url.ends_with("b.html")),
+        "búsqueda sin la página B: {found:?}"
     );
-    let a = h.search("", 10).unwrap();
-    let a = a.iter().find(|e| e.url.ends_with("a.html")).unwrap();
+    let all = h.search("", 10).unwrap();
+    let a = all.iter().find(|e| e.url.ends_with("a.html")).unwrap();
     assert_eq!(a.visit_count, 2, "A se visitó dos veces (inicio + atrás)");
     assert!(h.search("nexus.internal", 10).unwrap().is_empty());
 

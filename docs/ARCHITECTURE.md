@@ -74,8 +74,20 @@ crates/
 - Fallo de Servo 0.9: al pulsar un `<select>` sin foco, la lista se abre en el `mousedown` y
   el `focus` que sigue la cierra. `ServoEngine` inyecta en las páginas (no en la interfaz) un
   script de usuario, `SELECT_FOCUS_FIX`, que enfoca el `<select>` en la fase de captura.
-- Aún no se dibujan: menú contextual, selector de color, de archivos, IME ni tooltips. Al
-  soltarlos, Servo usa su respuesta por defecto.
+- Menú contextual: Servo manda las entradas (en inglés) y ejecuta él mismo casi todas las
+  acciones; Nexus las muestra en español (`menu_label`) donde está el puntero. "Abrir en
+  pestaña nueva" lo resuelve el núcleo con `open_tab` y al motor le contesta que se cerró
+  el menú (Servo pediría crear otra `WebView`, que Nexus aún no atiende).
+- Selector de color: paleta + código hexadecimal en overlay.html. Servo 0.9 cambia el valor
+  pero no dispara `input`/`change`: el script de usuario `COLOR_TRACK_FIX` recuerda el
+  `<input>` y `COLOR_EVENTS_FIX` dispara los eventos tras responder.
+- Selector de archivos: no usa overlay.html. `BrowserCore::file_request` lo expone y la
+  ventana (`main.rs`) abre el diálogo del sistema con `rfd` y responde con `answer_files`.
+  El diálogo es modal: mientras está abierto la ventana no se redibuja.
+- La página conserva el foco del sistema con lista, menú y color: Servo los cierra si su
+  elemento recibe `blur`. Las teclas van igual a overlay.html (el campo del color las
+  escribe él mismo).
+- Aún no se dibujan: IME ni tooltips. Al soltarlos, Servo usa su respuesta por defecto.
 
 ## Entrada
 

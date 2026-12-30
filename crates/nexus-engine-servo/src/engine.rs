@@ -11,8 +11,8 @@ use http::{HeaderMap, StatusCode};
 use nexus_core::{NexusError, Result};
 use nexus_engine::{
     ClipboardAction, Control, ControlId, ControlResponse, Cursor, EngineEvent, InputEvent,
-    Modifiers, MouseButton, PixelSize, Rect, SelectOption, ViewId, Waker, WebEngine, INTERNAL_HOST,
-    IPC_PATH,
+    MenuAction, MenuItem, Modifiers, MouseButton, PixelSize, Rect, Rgb, SelectOption, ViewId,
+    Waker, WebEngine, INTERNAL_HOST, IPC_PATH,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use servo::{
@@ -33,6 +33,24 @@ pub const SELECT_FOCUS_FIX: &str = "addEventListener('mousedown', function (e) {
   var t = e.target, s = t && t.closest ? t.closest('select') : null;\
   if (s && !s.disabled && document.activeElement !== s) s.focus();\
 }, true);";
+
+/// Otro arreglo para Servo 0.9: al responder un `<input type=color>`, Servo
+/// cambia su valor pero no dispara `input` ni `change` (el estándar lo pide), así
+/// que la página no se entera. Este script recuerda el selector que se activó y
+/// [`COLOR_EVENTS_FIX`] dispara los eventos después de responder.
+pub const COLOR_TRACK_FIX: &str = "addEventListener('click', function (e) {\
+  var t = e.target;\
+  if (e.isTrusted && t && t.localName === 'input' && t.type === 'color')\
+    window.__nexusColorInput = { el: t, value: t.value };\
+}, true);";
+
+/// Se ejecuta en la página tras responder el selector de color.
+pub const COLOR_EVENTS_FIX: &str = "(function () {\
+  var s = window.__nexusColorInput; window.__nexusColorInput = null;\
+  if (!s || s.el.value === s.value) return;\
+  s.el.dispatchEvent(new Event('input', { bubbles: true }));\
+  s.el.dispatchEvent(new Event('change', { bubbles: true }));\
+})();";
 
 /// Adapta el `Waker` neutral de Nexus al `EventLoopWaker` de Servo.
 struct ServoWaker(Box<dyn Waker>);
@@ -66,9 +84,52 @@ struct OpenControl {
     control: servo::EmbedderControl,
 }
 
+fn to_rect(p: servo::DeviceIntRect) -> Rect {
+    Rect {
+        x: p.min.x,
+        y: p.min.y,
+        width: p.width().max(0) as u32,
+        height: p.height().max(0) as u32,
+    }
+}
+
+fn to_menu_action(a: servo::ContextMenuAction) -> MenuAction {
+    use servo::ContextMenuAction as A;
+    match a {
+        A::GoBack => MenuAction::GoBack,
+        A::GoForward => MenuAction::GoForward,
+        A::Reload => MenuAction::Reload,
+        A::CopyLink => MenuAction::CopyLink,
+        A::OpenLinkInNewWebView => MenuAction::OpenLinkInNewTab,
+        A::CopyImageLink => MenuAction::CopyImageLink,
+        A::OpenImageInNewView => MenuAction::OpenImageInNewTab,
+        A::Cut => MenuAction::Cut,
+        A::Copy => MenuAction::Copy,
+        A::Paste => MenuAction::Paste,
+        A::SelectAll => MenuAction::SelectAll,
+    }
+}
+
+fn from_menu_action(a: MenuAction) -> servo::ContextMenuAction {
+    use servo::ContextMenuAction as A;
+    match a {
+        MenuAction::GoBack => A::GoBack,
+        MenuAction::GoForward => A::GoForward,
+        MenuAction::Reload => A::Reload,
+        MenuAction::CopyLink => A::CopyLink,
+        MenuAction::OpenLinkInNewTab => A::OpenLinkInNewWebView,
+        MenuAction::CopyImageLink => A::CopyImageLink,
+        MenuAction::OpenImageInNewTab => A::OpenImageInNewView,
+        MenuAction::Cut => A::Cut,
+        MenuAction::Copy => A::Copy,
+        MenuAction::Paste => A::Paste,
+        MenuAction::SelectAll => A::SelectAll,
+    }
+}
+
 /// Traduce un control de Servo al tipo neutral. `None` para los que Nexus aún
-/// no dibuja (color, archivo, menú contextual, IME, tooltip): al soltarlos,
-/// Servo responde solo con el valor por defecto.
+/// no dibuja (IME, tooltip): al soltarlos, Servo responde solo con el valor
+/// por defecto.
 fn to_control(control: &servo::EmbedderControl) -> Option<Control> {
     use servo::{EmbedderControl as E, SelectElementOptionOrOptgroup as O, SimpleDialog as D};
     Some(match control {
@@ -98,19 +159,49 @@ fn to_control(control: &servo::EmbedderControl) -> Option<Control> {
                     }
                 }
             }
-            let p = s.position();
             Control::Select {
-                rect: Rect {
-                    x: p.min.x,
-                    y: p.min.y,
-                    width: p.width().max(0) as u32,
-                    height: p.height().max(0) as u32,
-                },
+                rect: to_rect(s.position()),
                 options,
                 selected: s.selected_options(),
                 multiple: s.allow_select_multiple(),
             }
         }
+        E::ContextMenu(m) => Control::ContextMenu {
+            rect: to_rect(m.position()),
+            items: m
+                .items()
+                .iter()
+                .map(|i| match i {
+                    servo::ContextMenuItem::Item {
+                        action, enabled, ..
+                    } => MenuItem::Action {
+                        action: to_menu_action(*action),
+                        enabled: *enabled,
+                    },
+                    servo::ContextMenuItem::Separator => MenuItem::Separator,
+                })
+                .collect(),
+            link_url: m.element_info().link_url.as_ref().map(|u| u.to_string()),
+            image_url: m.element_info().image_url.as_ref().map(|u| u.to_string()),
+        },
+        E::ColorPicker(c) => Control::ColorPicker {
+            rect: to_rect(c.position()),
+            current: c.current_color().map(|c| Rgb {
+                r: c.red,
+                g: c.green,
+                b: c.blue,
+            }),
+        },
+        E::FilePicker(f) => Control::FilePicker {
+            multiple: f.allow_select_multiple(),
+            directory: f.select_directory(),
+            extensions: f
+                .filter_patterns()
+                .iter()
+                .map(|p| p.0.clone())
+                .filter(|e| !e.is_empty())
+                .collect(),
+        },
         _ => return None,
     })
 }
@@ -131,6 +222,24 @@ fn answer(control: servo::EmbedderControl, response: ControlResponse) {
         }
         // Cancelar un <select>: se queda la opción que tenía.
         (E::SelectElement(s), _) => s.submit(),
+        (E::ContextMenu(m), ControlResponse::Menu(a)) => m.select(from_menu_action(a)),
+        (E::ContextMenu(m), _) => m.dismiss(),
+        (E::ColorPicker(mut c), ControlResponse::Color(rgb)) => {
+            c.select(Some(servo::RgbColor {
+                red: rgb.r,
+                green: rgb.g,
+                blue: rgb.b,
+            }));
+            c.submit();
+        }
+        // Cancelar el color: se queda el que tenía.
+        (E::ColorPicker(c), _) => c.submit(),
+        (E::FilePicker(mut f), ControlResponse::Files(paths)) if !paths.is_empty() => {
+            f.select(&paths);
+            f.submit();
+        }
+        // Cancelar archivos: los que ya había se quedan.
+        (E::FilePicker(f), _) => f.dismiss(),
         _ => {}
     }
 }
@@ -308,10 +417,9 @@ impl ServoEngine {
             .event_loop_waker(Box::new(ServoWaker(waker)))
             .build();
         let page_content = Rc::new(servo::UserContentManager::new(&servo));
-        page_content.add_script(Rc::new(servo::UserScript::new(
-            SELECT_FOCUS_FIX.to_string(),
-            None,
-        )));
+        for fix in [SELECT_FOCUS_FIX, COLOR_TRACK_FIX] {
+            page_content.add_script(Rc::new(servo::UserScript::new(fix.to_string(), None)));
+        }
         Ok(Self {
             page_content,
             servo,
@@ -419,7 +527,14 @@ impl ServoEngine {
                 let off = Rc::new(w.offscreen_context(physical(rect.size())));
                 (off.clone(), Some(off))
             }
-            Surface::Software(s) => (s.clone(), None),
+            // Sin ventana, cada vista tiene su propio contexto, como con ventana.
+            // Si compartieran uno, redimensionar una vista (la de un diálogo)
+            // cambiaría el tamaño de todas.
+            Surface::Software(_) => {
+                let ctx = SoftwareRenderingContext::new(physical(rect.size()))
+                    .map_err(|e| NexusError::Engine(format!("SoftwareRenderingContext: {e:?}")))?;
+                (Rc::new(ctx) as Rc<dyn RenderingContext>, None)
+            }
         };
         let mut builder = WebViewBuilder::new(&self.servo, ctx);
         if !privileged {
@@ -754,13 +869,18 @@ impl WebEngine for ServoEngine {
     }
 
     fn respond_control(&mut self, id: ControlId, response: ControlResponse) {
-        let control = {
+        let open = {
             let mut controls = self.shared.controls.borrow_mut();
             let pos = controls.iter().position(|c| c.id == id);
-            pos.map(|i| controls.remove(i).control)
+            pos.map(|i| controls.remove(i))
         };
-        if let Some(control) = control {
-            answer(control, response);
+        if let Some(open) = open {
+            let is_color = matches!(open.control, servo::EmbedderControl::ColorPicker(_));
+            answer(open.control, response);
+            if is_color {
+                // Va después de la respuesta por el mismo camino, así que ya ve el valor nuevo.
+                self.evaluate_script(open.view, COLOR_EVENTS_FIX);
+            }
         }
     }
 

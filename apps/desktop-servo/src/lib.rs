@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use nexus_engine::{
     ClipboardAction, Control, ControlId, ControlResponse, Cursor, EngineEvent, InputEvent,
-    Modifiers, PixelSize, Rect, SelectOption, ViewId, WebEngine, INTERNAL_ORIGIN,
+    MenuAction, MenuItem, Modifiers, PixelSize, Rect, Rgb, ViewId, WebEngine, INTERNAL_ORIGIN,
 };
 use nexus_storage::History;
 use nexus_tabs::{Security, TabStrip};
@@ -43,6 +43,103 @@ pub const SELECT_GROUP_CSS: f32 = 26.0;
 pub const SELECT_FOOTER_CSS: f32 = 45.0;
 pub const SELECT_MAX_CSS: f32 = 320.0;
 pub const SELECT_MIN_WIDTH_CSS: f32 = 180.0;
+pub const MENU_WIDTH_CSS: f32 = 250.0;
+pub const MENU_ROW_CSS: f32 = 30.0;
+pub const MENU_SEPARATOR_CSS: f32 = 9.0;
+pub const COLOR_WIDTH_CSS: f32 = 264.0;
+pub const COLOR_HEIGHT_CSS: f32 = 236.0;
+
+/// Texto en español de cada acción del menú contextual (Servo los trae en inglés).
+pub fn menu_label(action: MenuAction) -> &'static str {
+    match action {
+        MenuAction::GoBack => "Atrás",
+        MenuAction::GoForward => "Adelante",
+        MenuAction::Reload => "Recargar",
+        MenuAction::CopyLink => "Copiar dirección del enlace",
+        MenuAction::OpenLinkInNewTab => "Abrir enlace en pestaña nueva",
+        MenuAction::CopyImageLink => "Copiar dirección de la imagen",
+        MenuAction::OpenImageInNewTab => "Abrir imagen en pestaña nueva",
+        MenuAction::Cut => "Cortar",
+        MenuAction::Copy => "Copiar",
+        MenuAction::Paste => "Pegar",
+        MenuAction::SelectAll => "Seleccionar todo",
+    }
+}
+
+/// Nombre de la acción en los mensajes con overlay.html.
+fn menu_action_name(action: MenuAction) -> &'static str {
+    match action {
+        MenuAction::GoBack => "go_back",
+        MenuAction::GoForward => "go_forward",
+        MenuAction::Reload => "reload",
+        MenuAction::CopyLink => "copy_link",
+        MenuAction::OpenLinkInNewTab => "open_link_in_new_tab",
+        MenuAction::CopyImageLink => "copy_image_link",
+        MenuAction::OpenImageInNewTab => "open_image_in_new_tab",
+        MenuAction::Cut => "cut",
+        MenuAction::Copy => "copy",
+        MenuAction::Paste => "paste",
+        MenuAction::SelectAll => "select_all",
+    }
+}
+
+const MENU_ACTIONS: [MenuAction; 11] = [
+    MenuAction::GoBack,
+    MenuAction::GoForward,
+    MenuAction::Reload,
+    MenuAction::CopyLink,
+    MenuAction::OpenLinkInNewTab,
+    MenuAction::CopyImageLink,
+    MenuAction::OpenImageInNewTab,
+    MenuAction::Cut,
+    MenuAction::Copy,
+    MenuAction::Paste,
+    MenuAction::SelectAll,
+];
+
+fn parse_menu_action(name: &str) -> Option<MenuAction> {
+    MENU_ACTIONS
+        .into_iter()
+        .find(|a| menu_action_name(*a) == name)
+}
+
+/// `#rrggbb` ↔ [`Rgb`].
+pub fn color_hex(c: Rgb) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+}
+
+pub fn parse_color_hex(s: &str) -> Option<Rgb> {
+    let h = s.trim().strip_prefix('#')?;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some(Rgb {
+        r: byte(0)?,
+        g: byte(2)?,
+        b: byte(4)?,
+    })
+}
+
+/// Controles que se cierran con un clic fuera, sin cambiar nada.
+fn is_popup(control: &Control) -> bool {
+    matches!(
+        control,
+        Control::Select { .. } | Control::ContextMenu { .. } | Control::ColorPicker { .. }
+    )
+}
+
+/// Controles donde la página debe conservar el foco del sistema: Servo cierra
+/// la lista de un `<select>` y el selector de color si su elemento lo pierde
+/// (`blur`), y las acciones del menú (copiar, pegar, seleccionar todo) actúan
+/// sobre lo que la página tiene enfocado. Las teclas igual van a overlay.html.
+fn keeps_page_focus(control: &Control) -> bool {
+    matches!(
+        control,
+        Control::Select { .. } | Control::ContextMenu { .. } | Control::ColorPicker { .. }
+    )
+}
+
 /// Altura de la interfaz en píxeles CSS: pestañas (38) + barra (46).
 pub const CHROME_HEIGHT_CSS: f32 = 84.0;
 /// Página de las pestañas nuevas.
@@ -150,18 +247,40 @@ pub enum OverlayMessage {
         text: Option<String>,
         #[serde(default)]
         selected: Option<Vec<usize>>,
+        /// Entrada elegida del menú contextual.
+        #[serde(default)]
+        action: Option<String>,
+        /// Color elegido, `#rrggbb`.
+        #[serde(default)]
+        color: Option<String>,
     },
     /// La vista ya muestra el control `id`.
     Shown { id: u64 },
 }
 
 impl OverlayMessage {
-    fn response(ok: bool, text: Option<String>, selected: Option<Vec<usize>>) -> ControlResponse {
-        match (ok, text, selected) {
-            (true, _, Some(ids)) => ControlResponse::Select(ids),
-            (true, Some(t), None) => ControlResponse::Text(t),
-            (true, None, None) => ControlResponse::Ok,
-            (false, ..) => ControlResponse::Cancel,
+    /// La respuesta para el motor. Una acción o un color que no se entienden
+    /// cancelan, nunca se adivinan.
+    fn response(
+        ok: bool,
+        text: Option<String>,
+        selected: Option<Vec<usize>>,
+        action: Option<String>,
+        color: Option<String>,
+    ) -> ControlResponse {
+        if !ok {
+            return ControlResponse::Cancel;
+        }
+        if let Some(a) = action {
+            return parse_menu_action(&a).map_or(ControlResponse::Cancel, ControlResponse::Menu);
+        }
+        if let Some(c) = color {
+            return parse_color_hex(&c).map_or(ControlResponse::Cancel, ControlResponse::Color);
+        }
+        match (text, selected) {
+            (_, Some(ids)) => ControlResponse::Select(ids),
+            (Some(t), None) => ControlResponse::Text(t),
+            (None, None) => ControlResponse::Ok,
         }
     }
 }
@@ -186,6 +305,17 @@ struct OverlayState<'a> {
     options: Vec<OverlayOption<'a>>,
     selected: &'a [usize],
     multiple: bool,
+    items: Vec<OverlayMenuItem>,
+    /// Color actual, `#rrggbb`.
+    color: Option<String>,
+}
+
+#[derive(Serialize)]
+struct OverlayMenuItem {
+    /// `None` para un separador.
+    action: Option<&'static str>,
+    label: &'static str,
+    enabled: bool,
 }
 
 #[derive(Serialize)]
@@ -213,43 +343,76 @@ pub fn page_origin(url: &str) -> String {
 }
 
 fn overlay_json(c: &OpenControl, url: &str) -> String {
-    let none: &[SelectOption] = &[];
-    let (kind, message, default, options, selected, multiple) = match &c.control {
-        Control::Alert { message } => ("alert", message.as_str(), "", none, &[][..], false),
-        Control::Confirm { message } => ("confirm", message.as_str(), "", none, &[][..], false),
-        Control::Prompt { message, default } => (
-            "prompt",
-            message.as_str(),
-            default.as_str(),
-            none,
-            &[][..],
-            false,
-        ),
+    let mut state = OverlayState {
+        id: c.id.0,
+        kind: "",
+        message: "",
+        default: "",
+        origin: page_origin(url),
+        options: Vec::new(),
+        selected: &[],
+        multiple: false,
+        items: Vec::new(),
+        color: None,
+    };
+    match &c.control {
+        Control::Alert { message } => {
+            state.kind = "alert";
+            state.message = message;
+        }
+        Control::Confirm { message } => {
+            state.kind = "confirm";
+            state.message = message;
+        }
+        Control::Prompt { message, default } => {
+            state.kind = "prompt";
+            state.message = message;
+            state.default = default;
+        }
         Control::Select {
             options,
             selected,
             multiple,
             ..
-        } => ("select", "", "", &options[..], &selected[..], *multiple),
-    };
-    let state = OverlayState {
-        id: c.id.0,
-        kind,
-        message,
-        default,
-        origin: page_origin(url),
-        options: options
-            .iter()
-            .map(|o| OverlayOption {
-                id: o.id,
-                label: &o.label,
-                disabled: o.disabled,
-                group: o.group.as_deref(),
-            })
-            .collect(),
-        selected,
-        multiple,
-    };
+        } => {
+            state.kind = "select";
+            state.options = options
+                .iter()
+                .map(|o| OverlayOption {
+                    id: o.id,
+                    label: &o.label,
+                    disabled: o.disabled,
+                    group: o.group.as_deref(),
+                })
+                .collect();
+            state.selected = selected;
+            state.multiple = *multiple;
+        }
+        Control::ContextMenu { items, .. } => {
+            state.kind = "menu";
+            state.items = items
+                .iter()
+                .map(|i| match *i {
+                    MenuItem::Action { action, enabled } => OverlayMenuItem {
+                        action: Some(menu_action_name(action)),
+                        label: menu_label(action),
+                        enabled,
+                    },
+                    MenuItem::Separator => OverlayMenuItem {
+                        action: None,
+                        label: "",
+                        enabled: false,
+                    },
+                })
+                .collect();
+        }
+        Control::ColorPicker { current, .. } => {
+            state.kind = "color";
+            state.color = Some(color_hex(current.unwrap_or(Rgb { r: 0, g: 0, b: 0 })));
+        }
+        // Lo abre la ventana con el diálogo del sistema; no llega aquí.
+        Control::FilePicker { .. } => state.kind = "file",
+    }
     serde_json::to_string(&state).expect("control serializable")
 }
 
@@ -313,6 +476,44 @@ pub fn control_rect(control: &Control, content: Rect, window: PixelSize, scale: 
                 content.y + px(24.0),
             )
         }
+        Control::ContextMenu { rect, items, .. } => {
+            // `rect` es el punto del clic derecho (relativo a la página).
+            let rows = items
+                .iter()
+                .filter(|i| matches!(i, MenuItem::Action { .. }));
+            let separators = items.len() - rows.count();
+            let css = (items.len() - separators) as f32 * MENU_ROW_CSS
+                + separators as f32 * MENU_SEPARATOR_CSS
+                + 10.0;
+            let (w, h) = (px(MENU_WIDTH_CSS), px(css));
+            let (cx, cy) = (content.x + rect.x, content.y + rect.y);
+            // A la derecha y abajo del puntero; si no cabe, hacia el otro lado.
+            let x = if cx + w > window.width as i32 {
+                cx - w
+            } else {
+                cx
+            };
+            let y = if cy + h > window.height as i32 && cy - h >= content.y {
+                cy - h
+            } else {
+                cy
+            };
+            (w, h, x, y)
+        }
+        Control::ColorPicker { rect, .. } => {
+            let (w, h) = (px(COLOR_WIDTH_CSS), px(COLOR_HEIGHT_CSS));
+            let x = content.x + rect.x;
+            let below = content.y + rect.y + rect.height as i32;
+            let above = content.y + rect.y - h;
+            let y = if below + h > window.height as i32 && above >= content.y {
+                above
+            } else {
+                below
+            };
+            (w, h, x, y)
+        }
+        // El selector de archivos es el diálogo del sistema, no esta vista.
+        Control::FilePicker { .. } => (1, 1, content.x, content.y),
     };
     let w = w.min(window.width as i32).max(1);
     let h = h.min(window.height as i32).max(1);
@@ -391,6 +592,8 @@ pub struct BrowserCore<E: WebEngine> {
     shown: Option<(ControlId, Rect)>,
     /// overlay.html confirmó que dibujó este control.
     overlay_synced: Option<ControlId>,
+    /// Última posición del ratón (para colocar el menú contextual).
+    pointer: Option<(f32, f32)>,
 }
 
 impl<E: WebEngine> BrowserCore<E> {
@@ -448,6 +651,7 @@ impl<E: WebEngine> BrowserCore<E> {
             controls: Vec::new(),
             shown: None,
             overlay_synced: None,
+            pointer: None,
         };
         core.open_tab(start)?;
         Ok(core)
@@ -497,10 +701,52 @@ impl<E: WebEngine> BrowserCore<E> {
 
     fn finish_control(&mut self, id: ControlId, response: ControlResponse) {
         if let Some(i) = self.controls.iter().position(|c| c.id == id) {
-            self.controls.remove(i);
-            self.engine.respond_control(id, response);
+            let open = self.controls.remove(i);
+            // "Abrir en pestaña nueva": Servo pediría crear otra WebView; Nexus
+            // abre una pestaña propia y al motor le dice que se cerró el menú.
+            let new_tab = match (&open.control, &response) {
+                (
+                    Control::ContextMenu { link_url, .. },
+                    ControlResponse::Menu(MenuAction::OpenLinkInNewTab),
+                ) => link_url.clone(),
+                (
+                    Control::ContextMenu { image_url, .. },
+                    ControlResponse::Menu(MenuAction::OpenImageInNewTab),
+                ) => image_url.clone(),
+                _ => None,
+            };
+            match new_tab {
+                Some(url) => {
+                    self.engine.respond_control(id, ControlResponse::Cancel);
+                    if let Err(e) = self.open_tab(&url) {
+                        eprintln!("[nexus] no se pudo abrir la pestaña: {e}");
+                    }
+                }
+                None => self.engine.respond_control(id, response),
+            }
         }
         self.sync_controls();
+    }
+
+    /// Selector de archivos pedido por la pestaña activa, para abrir el
+    /// diálogo del sistema (lo hace la ventana, no la vista de diálogos).
+    pub fn file_request(&self) -> Option<(ControlId, &Control)> {
+        let active = self.active_view()?;
+        self.controls
+            .iter()
+            .find(|c| c.view == active && matches!(c.control, Control::FilePicker { .. }))
+            .map(|c| (c.id, &c.control))
+    }
+
+    /// Responde un selector de archivos. Vacío: cancelado (se quedan los que había).
+    pub fn answer_files(&mut self, id: ControlId, paths: Vec<std::path::PathBuf>) {
+        let is_file = self
+            .controls
+            .iter()
+            .any(|c| c.id == id && matches!(c.control, Control::FilePicker { .. }));
+        if is_file {
+            self.finish_control(id, ControlResponse::Files(paths));
+        }
     }
 
     /// Muestra el primer control de la pestaña activa, o esconde la vista de
@@ -513,7 +759,7 @@ impl<E: WebEngine> BrowserCore<E> {
         let wanted = self
             .controls
             .iter()
-            .find(|c| Some(c.view) == active)
+            .find(|c| Some(c.view) == active && !matches!(c.control, Control::FilePicker { .. }))
             .cloned();
         let content = self.content_rect();
         match wanted {
@@ -535,9 +781,8 @@ impl<E: WebEngine> BrowserCore<E> {
                         .find(|t| t.view == c.view)
                         .map(|t| t.url.clone())
                         .unwrap_or_default();
-                    if matches!(c.control, Control::Select { .. }) {
-                        // Servo cierra la lista si el <select> pierde el foco: la
-                        // página lo conserva y solo las teclas van a la lista.
+                    if keeps_page_focus(&c.control) {
+                        // La página conserva el foco y solo las teclas van a la lista.
                         self.keyboard = KeyboardTarget::Overlay;
                     } else {
                         self.set_keyboard(KeyboardTarget::Overlay);
@@ -755,6 +1000,9 @@ impl<E: WebEngine> BrowserCore<E> {
         let (_, content_rect) = layout(self.size, self.scale);
         let chrome_rect = self.chrome_rect();
         let shown = self.shown;
+        if let Some(p) = event.position() {
+            self.pointer = Some(p);
+        }
         let target = match event.position() {
             // Un diálogo o lista abierta va encima de todo.
             Some((x, y)) if shown.is_some_and(|(_, r)| r.contains(x, y)) => {
@@ -763,10 +1011,11 @@ impl<E: WebEngine> BrowserCore<E> {
             Some((x, y)) if shown.is_some() && content_rect.contains(x, y) => {
                 // Fuera del control, la página no recibe nada. Un clic fuera de
                 // una lista la cierra sin cambiar la opción, como en otros navegadores.
-                let is_select = self.controls.iter().any(|c| {
-                    Some(c.id) == shown.map(|s| s.0) && matches!(c.control, Control::Select { .. })
-                });
-                if is_select && matches!(event, InputEvent::MouseButton { pressed: true, .. }) {
+                let popup = self
+                    .controls
+                    .iter()
+                    .any(|c| Some(c.id) == shown.map(|s| s.0) && is_popup(&c.control));
+                if popup && matches!(event, InputEvent::MouseButton { pressed: true, .. }) {
                     self.answer_control(ControlResponse::Cancel);
                 }
                 None
@@ -854,8 +1103,10 @@ impl<E: WebEngine> BrowserCore<E> {
                 ok,
                 text,
                 selected,
+                action,
+                color,
             } if current == Some(ControlId(id)) => {
-                let response = OverlayMessage::response(ok, text, selected);
+                let response = OverlayMessage::response(ok, text, selected, action, color);
                 self.finish_control(ControlId(id), response);
             }
             OverlayMessage::Shown { id } if current == Some(ControlId(id)) => {
@@ -946,7 +1197,23 @@ impl<E: WebEngine> BrowserCore<E> {
                     tab.loading = false;
                 }
             }
-            EngineEvent::ControlShown { view, id, control } => {
+            EngineEvent::ControlShown {
+                view,
+                id,
+                mut control,
+            } => {
+                // El menú sale donde está el ratón, no en el borde del elemento.
+                if let (Control::ContextMenu { rect, .. }, Some((x, y))) =
+                    (&mut control, self.pointer)
+                {
+                    let content = self.content_rect();
+                    *rect = Rect {
+                        x: x as i32 - content.x,
+                        y: y as i32 - content.y,
+                        width: 0,
+                        height: 0,
+                    };
+                }
                 self.controls.push(OpenControl { view, id, control });
                 self.sync_controls();
             }
@@ -1059,6 +1326,7 @@ impl<E: WebEngine> BrowserCore<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_engine::SelectOption;
 
     #[test]
     fn origen_de_los_dialogos() {
@@ -1132,12 +1400,129 @@ mod tests {
     }
 
     #[test]
+    fn acciones_del_menu_y_colores() {
+        for a in MENU_ACTIONS {
+            assert_eq!(parse_menu_action(menu_action_name(a)), Some(a));
+            assert!(!menu_label(a).is_empty());
+        }
+        assert_eq!(parse_menu_action("borrar_todo"), None);
+        let c = Rgb {
+            r: 0x33,
+            g: 0x66,
+            b: 0x99,
+        };
+        assert_eq!(color_hex(c), "#336699");
+        assert_eq!(parse_color_hex("#336699"), Some(c));
+        assert_eq!(
+            parse_color_hex(" #FFFFFF "),
+            Some(Rgb {
+                r: 255,
+                g: 255,
+                b: 255
+            })
+        );
+        for bad in ["336699", "#33669", "#3366999", "#gg0000", "#ñññ", ""] {
+            assert_eq!(parse_color_hex(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn posicion_del_menu_y_del_color() {
+        let window = PixelSize {
+            width: 1000,
+            height: 700,
+        };
+        let content = Rect {
+            x: 0,
+            y: 84,
+            width: 1000,
+            height: 616,
+        };
+        let item = |action| MenuItem::Action {
+            action,
+            enabled: true,
+        };
+        let menu = |x, y| Control::ContextMenu {
+            rect: Rect {
+                x,
+                y,
+                width: 0,
+                height: 0,
+            },
+            items: vec![
+                item(MenuAction::GoBack),
+                item(MenuAction::Reload),
+                MenuItem::Separator,
+                item(MenuAction::SelectAll),
+            ],
+            link_url: None,
+            image_url: None,
+        };
+        let h = 3 * 30 + 9 + 10;
+        // En el puntero.
+        let r = control_rect(&menu(100, 50), content, window, 1.0);
+        assert_eq!((r.x, r.y, r.width, r.height), (100, 134, 250, h));
+        // Pegado al borde derecho o de abajo: se abre hacia el otro lado.
+        let r = control_rect(&menu(900, 560), content, window, 1.0);
+        assert_eq!((r.x, r.y), (900 - 250, 84 + 560 - h as i32));
+        // El color, debajo de su <input>.
+        let color = Control::ColorPicker {
+            rect: Rect {
+                x: 20,
+                y: 130,
+                width: 60,
+                height: 30,
+            },
+            current: None,
+        };
+        let r = control_rect(&color, content, window, 1.0);
+        assert_eq!((r.x, r.y, r.width, r.height), (20, 84 + 160, 264, 236));
+    }
+
+    #[test]
+    fn respuestas_de_menu_y_color() {
+        let answer = |s: &str| match serde_json::from_str::<OverlayMessage>(s).unwrap() {
+            OverlayMessage::Answer {
+                ok,
+                text,
+                selected,
+                action,
+                color,
+                ..
+            } => OverlayMessage::response(ok, text, selected, action, color),
+            m => panic!("{m:?}"),
+        };
+        assert_eq!(
+            answer(r#"{"type":"answer","id":1,"ok":true,"action":"copy_link"}"#),
+            ControlResponse::Menu(MenuAction::CopyLink)
+        );
+        assert_eq!(
+            answer(r##"{"type":"answer","id":1,"ok":true,"color":"#ff0000"}"##),
+            ControlResponse::Color(Rgb { r: 255, g: 0, b: 0 })
+        );
+        // Lo que no se entiende cancela; nunca se adivina.
+        assert_eq!(
+            answer(r#"{"type":"answer","id":1,"ok":true,"action":"formatear"}"#),
+            ControlResponse::Cancel
+        );
+        assert_eq!(
+            answer(r#"{"type":"answer","id":1,"ok":true,"color":"rojo"}"#),
+            ControlResponse::Cancel
+        );
+    }
+
+    #[test]
     fn respuestas_de_la_vista_de_dialogos() {
         let parse = |s: &str| serde_json::from_str::<OverlayMessage>(s).unwrap();
         let answer = |s: &str| match parse(s) {
             OverlayMessage::Answer {
-                ok, text, selected, ..
-            } => OverlayMessage::response(ok, text, selected),
+                ok,
+                text,
+                selected,
+                action,
+                color,
+                ..
+            } => OverlayMessage::response(ok, text, selected, action, color),
             m => panic!("{m:?}"),
         };
         assert_eq!(

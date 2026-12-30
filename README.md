@@ -37,11 +37,20 @@ Atajos: `Ctrl+T` pestaña nueva · `Ctrl+W` cerrar · `Ctrl+Tab` / `Ctrl+Shift+T
 - **Listas `<select>`**: se abren debajo del control, con grupos (`<optgroup>`), opciones
   desactivadas, selección múltiple, flechas, Enter y Escape. Un clic fuera las cierra.
 
-Falta todavía: menú contextual (clic derecho), selector de color y de archivos, e IME de
-idiomas asiáticos.
+- **Menú de clic derecho** en las páginas, en español: abrir o copiar enlaces e imágenes,
+  cortar, copiar, pegar, seleccionar todo, atrás, adelante y recargar. "Abrir en pestaña
+  nueva" abre una pestaña de Nexus.
+- **Selector de color** (`<input type=color>`): paleta, vista previa y código hexadecimal
+  que se puede escribir.
+- **Selector de archivos** (`<input type=file>`): el diálogo nativo del sistema (Windows; en
+  Linux, el portal del escritorio). Si el sistema no tiene portal, se cancela sin colgarse.
+
+Falta todavía: IME de idiomas asiáticos, tooltips (`title`) y enlaces que abren ventana nueva
+(`target=_blank`, `window.open`).
 
 ![Diálogo confirm()](docs/img/servo-dialog-linux.png)
 ![Lista select abierta y opción elegida](docs/img/servo-select-linux.png)
+![Menú de clic derecho y selector de color](docs/img/servo-menu-color-linux.png)
 
 ![Sugerencias del historial en la barra](docs/img/servo-suggestions-linux.png)
 

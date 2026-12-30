@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use nexus_desktop_servo::{control_rect, layout, BrowserCore, KeyboardTarget, TITLE_SETTLE};
-use nexus_engine::{Control, InputEvent, Modifiers, MouseButton, PixelSize, Waker, WebEngine};
+use nexus_engine::{
+    Control, InputEvent, MenuAction, MenuItem, Modifiers, MouseButton, PixelSize, Rgb, Waker,
+    WebEngine,
+};
 use nexus_engine_servo::ServoEngine;
 use nexus_storage::History;
 
@@ -48,10 +51,14 @@ fn wait(core: &mut Core, what: &str, mut cond: impl FnMut(&Core) -> bool) {
 }
 
 fn click(core: &mut Core, x: f32, y: f32) {
+    click_with(core, MouseButton::Left, x, y);
+}
+
+fn click_with(core: &mut Core, button: MouseButton, x: f32, y: f32) {
     core.handle_input(InputEvent::MouseMove { x, y });
     for pressed in [true, false] {
         core.handle_input(InputEvent::MouseButton {
-            button: MouseButton::Left,
+            button,
             pressed,
             x,
             y,
@@ -292,24 +299,8 @@ fn navegador_completo_con_servo() {
         core.shown_control().is_some(),
         "un clic fuera no cierra un confirm"
     );
-    // Un clic dentro del diálogo llega a overlay.html en sus coordenadas.
-    // (Sin ventana todas las vistas comparten un contexto de dibujo y overlay.html
-    // se maqueta al tamaño de la página, así que sus botones no quedan donde en la
-    // ventana real: aquí se comprueba el enrutado del clic y se acepta con Enter.)
-    core.engine_mut().evaluate_script(
-        overlay,
-        "document.addEventListener('mousedown', \
-         e => document.title = 'md:' + e.clientX + ',' + e.clientY, true)",
-    );
-    for _ in 0..50 {
-        core.process().unwrap();
-    }
+    // Clic real en "Aceptar" (abajo a la derecha del diálogo).
     click(&mut core, rect.x as f32 + 377.0, rect.y as f32 + 149.0);
-    wait(&mut core, "clic dentro del diálogo", |c| {
-        c.engine().page_title(overlay).as_deref() == Some("md:377,149")
-    });
-    assert_eq!(core.keyboard_target(), KeyboardTarget::Overlay);
-    press(&mut core, "Enter", "Enter");
     wait_title(&mut core, "c:true");
     wait_no_control(&mut core);
     assert_eq!(core.keyboard_target(), KeyboardTarget::Content);
@@ -391,6 +382,158 @@ fn navegador_completo_con_servo() {
         core.process().unwrap();
     }
     assert_eq!(active_title(&core), "sel:Tres");
+
+    // --- Menú contextual (clic derecho) ---
+    // En una zona vacía: atrás/adelante/recargar; Escape lo cierra.
+    let (px, py) = (content.x as f32 + 400.0, content.y as f32 + 100.0);
+    click_with(&mut core, MouseButton::Right, px, py);
+    wait(&mut core, "menú contextual", |c| c.overlay_synced());
+    let (id, rect) = core.shown_control().unwrap();
+    let control = core
+        .controls()
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap()
+        .control
+        .clone();
+    let Control::ContextMenu {
+        items, link_url, ..
+    } = &control
+    else {
+        panic!("se esperaba un menú: {control:?}");
+    };
+    assert!(link_url.is_none());
+    assert!(items.contains(&MenuItem::Action {
+        action: MenuAction::Reload,
+        enabled: true
+    }));
+    assert_eq!(
+        (rect.x, rect.y),
+        (px as i32, py as i32),
+        "el menú sale en el puntero"
+    );
+    assert_eq!(core.keyboard_target(), KeyboardTarget::Overlay);
+    press(&mut core, "Escape", "Escape");
+    wait_no_control(&mut core);
+    // Sobre un enlace: "Abrir enlace en pestaña nueva" abre una pestaña de Nexus.
+    let tabs_before = core.tabs().len();
+    let controls_tab = core.tabs().active().unwrap().id;
+    click_with(
+        &mut core,
+        MouseButton::Right,
+        content.x as f32 + 40.0,
+        content.y as f32 + 92.0,
+    );
+    wait(&mut core, "menú del enlace", |c| c.overlay_synced());
+    let id = core.shown_control().unwrap().0;
+    let control = core
+        .controls()
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap()
+        .control
+        .clone();
+    let Control::ContextMenu {
+        items, link_url, ..
+    } = &control
+    else {
+        panic!("se esperaba un menú: {control:?}");
+    };
+    assert!(
+        link_url.as_deref().is_some_and(|u| u.ends_with("/a.html")),
+        "{link_url:?}"
+    );
+    assert_eq!(
+        items.first(),
+        Some(&MenuItem::Action {
+            action: MenuAction::OpenLinkInNewTab,
+            enabled: true
+        })
+    );
+    press(&mut core, "ArrowDown", "ArrowDown");
+    press(&mut core, "Enter", "Enter");
+    wait_no_control(&mut core);
+    assert_eq!(core.tabs().len(), tabs_before + 1);
+    wait_title(&mut core, "Página A");
+    let new_tab = core.tabs().active().unwrap().id;
+    core.close_tab(new_tab).unwrap();
+    core.switch_tab(controls_tab);
+    wait_title(&mut core, "sel:Tres");
+
+    // --- Selector de color ---
+    click(&mut core, content.x as f32 + 50.0, content.y as f32 + 145.0);
+    wait(&mut core, "selector de color", |c| c.overlay_synced());
+    let id = core.shown_control().unwrap().0;
+    let control = core
+        .controls()
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap()
+        .control
+        .clone();
+    assert!(
+        matches!(
+            control,
+            Control::ColorPicker {
+                current: Some(Rgb {
+                    r: 0x33,
+                    g: 0x66,
+                    b: 0x99
+                }),
+                ..
+            }
+        ),
+        "{control:?}"
+    );
+    // El campo hexadecimal tiene el foco y su texto seleccionado: escribir lo reemplaza.
+    for (k, code) in [
+        ("f", "KeyF"),
+        ("f", "KeyF"),
+        ("0", "Digit0"),
+        ("0", "Digit0"),
+        ("0", "Digit0"),
+        ("0", "Digit0"),
+    ] {
+        press(&mut core, k, code);
+    }
+    press(&mut core, "Enter", "Enter");
+    wait_title(&mut core, "col:#ff0000");
+    wait_no_control(&mut core);
+
+    // --- Selector de archivos (la ventana abre el diálogo del sistema) ---
+    click(&mut core, content.x as f32 + 40.0, content.y as f32 + 202.0);
+    wait(&mut core, "pedido de archivos", |c| {
+        c.file_request().is_some()
+    });
+    assert!(
+        core.shown_control().is_none(),
+        "no usa la vista de diálogos"
+    );
+    let (id, control) = core.file_request().map(|(i, c)| (i, c.clone())).unwrap();
+    assert!(matches!(
+        control,
+        Control::FilePicker {
+            multiple: false,
+            directory: false,
+            ..
+        }
+    ));
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/pages/a.html");
+    core.answer_files(id, vec![file.canonicalize().unwrap()]);
+    wait_title(&mut core, "file:a.html");
+    assert!(core.controls().is_empty());
+    // Cancelar deja el archivo que ya tenía.
+    click(&mut core, content.x as f32 + 40.0, content.y as f32 + 202.0);
+    wait(&mut core, "pedido de archivos otra vez", |c| {
+        c.file_request().is_some()
+    });
+    let id = core.file_request().unwrap().0;
+    core.answer_files(id, Vec::new());
+    for _ in 0..50 {
+        core.process().unwrap();
+    }
+    assert!(core.controls().is_empty());
+    assert_eq!(active_title(&core), "file:a.html");
 
     // --- Cambio de tamaño ---
     let new_size = PixelSize {

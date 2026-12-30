@@ -15,7 +15,7 @@ path = "src/main.rs"
 required-features = ["servo"]
 
 [features]
-servo = ["nexus-engine-servo/servo"]
+servo = ["nexus-engine-servo/servo", "dep:rfd"]
 angle = ["servo", "nexus-engine-servo/angle"]
 
 [dependencies]
@@ -28,6 +28,9 @@ serde.workspace = true
 serde_json.workspace = true
 winit = "0.30"
 dirs = "6"
+# Diálogo de archivos del sistema para <input type=file> (solo con el navegador).
+# En Linux usa el portal del escritorio (D-Bus): sin bibliotecas de C nuevas.
+rfd = { version = "0.18", optional = true }
 
 # En Windows, pide la GPU dedicada en laptops con dos GPU (NVIDIA Optimus / AMD).
 [target.'cfg(windows)'.dependencies]

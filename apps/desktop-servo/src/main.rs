@@ -15,7 +15,9 @@
 use std::path::PathBuf;
 
 use nexus_desktop_servo::BrowserCore;
-use nexus_engine::{Cursor, InputEvent, Modifiers, MouseButton, PixelSize, Waker, WebEngine};
+use nexus_engine::{
+    Control, Cursor, InputEvent, Modifiers, MouseButton, PixelSize, Waker, WebEngine,
+};
 use nexus_engine_servo::ServoEngine;
 use nexus_storage::History;
 use winit::application::ApplicationHandler;
@@ -248,9 +250,40 @@ impl Browser {
         })
     }
 
+    /// `<input type=file>`: abre el diálogo de archivos del sistema y responde.
+    /// El diálogo es modal: mientras está abierto la ventana no se redibuja.
+    fn ask_files(&mut self) {
+        let Some((
+            id,
+            Control::FilePicker {
+                multiple,
+                directory,
+                extensions,
+            },
+        )) = self.core.file_request().map(|(id, c)| (id, c.clone()))
+        else {
+            return;
+        };
+        let mut dialog = rfd::FileDialog::new().set_parent(&self.window);
+        if !extensions.is_empty() {
+            dialog = dialog.add_filter("Archivos aceptados", &extensions);
+        }
+        let paths = match (directory, multiple) {
+            (true, _) => dialog.pick_folder().into_iter().collect(),
+            (false, true) => dialog.pick_files().unwrap_or_default(),
+            (false, false) => dialog.pick_file().into_iter().collect(),
+        };
+        self.core.answer_files(id, paths);
+        self.window.request_redraw();
+    }
+
     /// Procesa lo pendiente del motor. Devuelve `false` para salir.
     fn pump(&mut self) -> bool {
-        match self.core.process() {
+        let result = self.core.process();
+        if result.is_ok() {
+            self.ask_files();
+        }
+        match result {
             Ok(update) => {
                 if let Some(title) = update.window_title {
                     self.window.set_title(&title);

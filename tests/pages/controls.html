@@ -3,6 +3,9 @@
 <style>
 body{margin:0;font:16px sans-serif}
 #s{position:absolute;left:20px;top:20px;width:200px;height:30px}
+#l{position:absolute;left:20px;top:80px;font-size:20px}
+#c{position:absolute;left:20px;top:130px;width:60px;height:30px}
+#f{position:absolute;left:20px;top:190px}
 </style></head>
 <body>
 <select id="s">
@@ -13,7 +16,17 @@ body{margin:0;font:16px sans-serif}
     <option disabled>Cuatro</option>
   </optgroup>
 </select>
+<a id="l" href="a.html">enlace a A</a>
+<input id="c" type="color" value="#336699">
+<input id="f" type="file">
 <script>
+document.getElementById('c').addEventListener('change', function (e) {
+  document.title = 'col:' + e.target.value;
+});
+document.getElementById('f').addEventListener('change', function (e) {
+  var f = e.target.files;
+  document.title = 'file:' + (f.length ? f[0].name : 'ninguno');
+});
 document.getElementById('s').addEventListener('change', function (e) {
   document.title = 'sel:' + e.target.value;
 });

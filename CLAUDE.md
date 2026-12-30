@@ -71,8 +71,13 @@ cargo clippy -p nexus-engine-servo -p nexus-desktop-servo \
 - Servo 0.9 cierra la lista de un `<select>` sin foco en cuanto lo enfoca el clic. Arreglo:
   script de usuario `SELECT_FOCUS_FIX` (solo páginas). Con una lista abierta, no quitar el
   foco del sistema a la página (`set_focus`): también la cierra.
-- Sin ventana, todas las vistas comparten un contexto y overlay.html se maqueta al tamaño de
-  la página: en pruebas, aceptar diálogos con teclas, no con clics en sus botones.
+- Sin ventana, cada vista tiene su propio `SoftwareRenderingContext` (como con ventana). Si
+  compartieran uno, redimensionar la vista de un diálogo achicaba la página y sus clics se perdían.
+- Menú contextual, color y archivos: ver ARCHITECTURE.md. Servo 0.9 no dispara `input`/`change`
+  al elegir un color: arreglo con `COLOR_TRACK_FIX` + `COLOR_EVENTS_FIX`. Con lista, menú o
+  color abiertos la página conserva el foco del sistema (`keeps_page_focus`).
+- Selector de archivos: `rfd` en `main.rs` (opcional, con la feature `servo`). En Linux usa el
+  portal del escritorio por D-Bus; sin portal (Xvfb) devuelve "cancelado" al instante.
 - Navegar justo al abrir una pestaña nueva puede perderse: la carga inicial de `about:blank`
   la pisa. En pruebas, esperar ~500 ms antes de navegar una pestaña recién abierta.
 - Copiar/pegar: Servo necesita `InputEvent::EditingAction(ClipboardAction)`; las teclas

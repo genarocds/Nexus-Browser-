@@ -113,6 +113,38 @@ pub struct SelectOption {
     pub group: Option<String>,
 }
 
+/// Acciones del menú contextual. Las ejecuta el motor, salvo abrir en pestaña
+/// nueva, que el navegador resuelve con sus propias pestañas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MenuAction {
+    GoBack,
+    GoForward,
+    Reload,
+    CopyLink,
+    OpenLinkInNewTab,
+    CopyImageLink,
+    OpenImageInNewTab,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+/// Una entrada del menú contextual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuItem {
+    Action { action: MenuAction, enabled: bool },
+    Separator,
+}
+
+/// Color RGB de 8 bits por canal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
 /// Controles que la página pide y el navegador dibuja.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Control {
@@ -134,6 +166,26 @@ pub enum Control {
         selected: Vec<usize>,
         multiple: bool,
     },
+    /// Menú de clic derecho sobre la página.
+    ContextMenu {
+        /// Elemento donde se abrió, en píxeles físicos relativos a la vista.
+        rect: Rect,
+        items: Vec<MenuItem>,
+        link_url: Option<String>,
+        image_url: Option<String>,
+    },
+    /// Selector de `<input type=color>`.
+    ColorPicker {
+        rect: Rect,
+        current: Option<Rgb>,
+    },
+    /// Selector de `<input type=file>`. Lo abre la ventana con el diálogo del sistema.
+    FilePicker {
+        multiple: bool,
+        directory: bool,
+        /// Extensiones aceptadas, sin el punto ("png"). Vacío: cualquiera.
+        extensions: Vec<String>,
+    },
 }
 
 /// Respuesta del usuario a un [`Control`].
@@ -147,6 +199,12 @@ pub enum ControlResponse {
     Text(String),
     /// Opciones elegidas de un `<select>` (sus `id`).
     Select(Vec<usize>),
+    /// Entrada elegida del menú contextual.
+    Menu(MenuAction),
+    /// Color elegido.
+    Color(Rgb),
+    /// Archivos elegidos (vacío equivale a cancelar).
+    Files(Vec<std::path::PathBuf>),
 }
 
 /// Formas de cursor (las mismas que CSS `cursor`).

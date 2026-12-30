@@ -15,7 +15,8 @@ Estado real a 2026-12-30. Servo es el motor obligatorio de producción.
 | 7a | Sugerencias del historial en la barra, copiar/cortar/pegar, forma del cursor | ✅ Linux (pruebas + ventana real) y Windows (release, segundo PC) |
 | 7b | Acentos y ñ (teclas muertas, códigos Alt) | ✅ Linux (prueba + ventana real). Falta confirmar en Windows |
 | 7c | Diálogos (`alert`/`confirm`/`prompt`) y listas `<select>` | ✅ Linux (prueba + ventana real con clic y teclado). Falta confirmar en Windows |
-| 7d | Menú contextual, selector de color y de archivos, IME asiático | ⏭ Siguiente |
+| 7d | Menú contextual, selector de color y de archivos | ✅ Linux (pruebas + ventana real; archivos sin portal se cancela). Falta confirmar en Windows (diálogo nativo) |
+| 7e | Enlaces a ventana nueva (`target=_blank`, `window.open`), tooltips, IME asiático | ⏭ Siguiente |
 | 8 | Android (JNI + SurfaceView) | Pendiente |
 | 9 | AdBlock EasyList (`load_web_resource`) | Pendiente |
 | 10 | Privacidad (`request_navigation`) | Pendiente |

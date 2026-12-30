@@ -32,6 +32,9 @@ crates/
         ▲                               ▲
  WebView "interfaz" (privilegiada)  WebView de la pestaña activa
  https://nexus.internal/chrome.html  (las demás pestañas: ocultas)
+
+ WebView "diálogos" (privilegiada, oculta si no hay ninguno)
+ https://nexus.internal/overlay.html, del tamaño del diálogo o de la lista
 ```
 
 - Un solo `Servo` por proceso, en el hilo principal. Cada pestaña es una `WebView`.
@@ -53,6 +56,26 @@ crates/
 - Núcleo → interfaz: `evaluate_script("nexus.update(<estado>)")`.
 - Solo la vista privilegiada puede usar `nexus.internal`. Las páginas normales reciben 403,
   y el núcleo ignora los mensajes que no vengan de la interfaz.
+
+## Diálogos y listas `<select>`
+
+- Servo pide `alert`/`confirm`/`prompt` y la lista de un `<select>` con
+  `show_embedder_control`. `ServoEngine` guarda el control (si se suelta, Servo responde
+  solo con cancelar) y emite `EngineEvent::ControlShown` con un `Control` neutral.
+- `BrowserCore` muestra el primer control de la pestaña activa en la vista `overlay.html`,
+  colocada solo sobre su rectángulo (`control_rect`): los diálogos, centrados arriba de la
+  página; las listas, debajo del `<select>` (o arriba si no caben). La página sigue visible.
+  Los controles de otras pestañas esperan a que se activen.
+- overlay.html → núcleo: `answer` (con `text` o `selected`) y `shown`. El núcleo solo acepta
+  la respuesta del control que se muestra y la pasa a `WebEngine::respond_control`.
+- Mientras hay un diálogo, la página no recibe ratón; un clic fuera de una lista la cierra
+  sin cambiar la opción. El teclado va a overlay.html. Con una lista, la página **conserva el
+  foco**: Servo cierra la lista si el `<select>` lo pierde.
+- Fallo de Servo 0.9: al pulsar un `<select>` sin foco, la lista se abre en el `mousedown` y
+  el `focus` que sigue la cierra. `ServoEngine` inyecta en las páginas (no en la interfaz) un
+  script de usuario, `SELECT_FOCUS_FIX`, que enfoca el `<select>` en la fase de captura.
+- Aún no se dibujan: menú contextual, selector de color, de archivos, IME ni tooltips. Al
+  soltarlos, Servo usa su respuesta por defecto.
 
 ## Entrada
 

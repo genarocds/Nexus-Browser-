@@ -7,6 +7,10 @@
 //! Servo renderiza en una vista privilegiada aparte. Habla con este núcleo así:
 //! - interfaz → núcleo: `fetch("/ipc?m=<json>")`, que llega como `EngineEvent::Message`;
 //! - núcleo → interfaz: `nexus.update(<estado>)` con `evaluate_script`.
+//!
+//! Los diálogos de las páginas (`alert`, `confirm`, `prompt`) y las listas de
+//! `<select>` se dibujan en otra vista privilegiada, `overlay.html`, que el núcleo
+//! coloca solo sobre el rectángulo del control para que la página siga visible.
 
 // `surfman` solo lo usa el binario (declare_surfman! en main.rs).
 #[cfg(windows)]
@@ -17,8 +21,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use nexus_engine::{
-    ClipboardAction, Cursor, EngineEvent, InputEvent, Modifiers, PixelSize, Rect, ViewId,
-    WebEngine, INTERNAL_ORIGIN,
+    ClipboardAction, Control, ControlId, ControlResponse, Cursor, EngineEvent, InputEvent,
+    Modifiers, PixelSize, Rect, SelectOption, ViewId, WebEngine, INTERNAL_ORIGIN,
 };
 use nexus_storage::History;
 use nexus_tabs::{Security, TabStrip};
@@ -27,6 +31,18 @@ use serde::{Deserialize, Serialize};
 /// Página de la interfaz, servida en `INTERNAL_ORIGIN/chrome.html`.
 pub const CHROME_HTML: &str = include_str!("../chrome/chrome.html");
 pub const CHROME_PATH: &str = "/chrome.html";
+/// Página de los diálogos y listas, servida en `INTERNAL_ORIGIN/overlay.html`.
+pub const OVERLAY_HTML: &str = include_str!("../chrome/overlay.html");
+pub const OVERLAY_PATH: &str = "/overlay.html";
+/// Medidas de los controles en píxeles CSS (deben cuadrar con overlay.html).
+pub const DIALOG_WIDTH_CSS: f32 = 440.0;
+pub const DIALOG_HEIGHT_CSS: f32 = 180.0;
+pub const PROMPT_HEIGHT_CSS: f32 = 220.0;
+pub const SELECT_ROW_CSS: f32 = 30.0;
+pub const SELECT_GROUP_CSS: f32 = 26.0;
+pub const SELECT_FOOTER_CSS: f32 = 45.0;
+pub const SELECT_MAX_CSS: f32 = 320.0;
+pub const SELECT_MIN_WIDTH_CSS: f32 = 180.0;
 /// Altura de la interfaz en píxeles CSS: pestañas (38) + barra (46).
 pub const CHROME_HEIGHT_CSS: f32 = 84.0;
 /// Página de las pestañas nuevas.
@@ -118,6 +134,194 @@ pub struct Suggestion {
 pub enum KeyboardTarget {
     Chrome,
     Content,
+    /// Un diálogo o lista abierta por la página.
+    Overlay,
+}
+
+/// Mensajes de la vista de diálogos.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OverlayMessage {
+    /// El usuario respondió el control `id`.
+    Answer {
+        id: u64,
+        ok: bool,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        selected: Option<Vec<usize>>,
+    },
+    /// La vista ya muestra el control `id`.
+    Shown { id: u64 },
+}
+
+impl OverlayMessage {
+    fn response(ok: bool, text: Option<String>, selected: Option<Vec<usize>>) -> ControlResponse {
+        match (ok, text, selected) {
+            (true, _, Some(ids)) => ControlResponse::Select(ids),
+            (true, Some(t), None) => ControlResponse::Text(t),
+            (true, None, None) => ControlResponse::Ok,
+            (false, ..) => ControlResponse::Cancel,
+        }
+    }
+}
+
+/// Un control abierto por una página, esperando respuesta.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenControl {
+    pub view: ViewId,
+    pub id: ControlId,
+    pub control: Control,
+}
+
+/// Lo que recibe overlay.html para dibujar un control.
+#[derive(Serialize)]
+struct OverlayState<'a> {
+    id: u64,
+    kind: &'static str,
+    message: &'a str,
+    default: &'a str,
+    /// De dónde viene el texto: `alert` lo escribe la página, no el navegador.
+    origin: String,
+    options: Vec<OverlayOption<'a>>,
+    selected: &'a [usize],
+    multiple: bool,
+}
+
+#[derive(Serialize)]
+struct OverlayOption<'a> {
+    id: usize,
+    label: &'a str,
+    disabled: bool,
+    group: Option<&'a str>,
+}
+
+/// Servidor de una URL para mostrar "<servidor> dice:" en los diálogos.
+pub fn page_origin(url: &str) -> String {
+    match url.split_once("://") {
+        Some(("file", _)) => "Este archivo".into(),
+        Some((_, rest)) => rest
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .rsplit('@')
+            .next()
+            .unwrap_or("")
+            .to_string(),
+        None => String::new(),
+    }
+}
+
+fn overlay_json(c: &OpenControl, url: &str) -> String {
+    let none: &[SelectOption] = &[];
+    let (kind, message, default, options, selected, multiple) = match &c.control {
+        Control::Alert { message } => ("alert", message.as_str(), "", none, &[][..], false),
+        Control::Confirm { message } => ("confirm", message.as_str(), "", none, &[][..], false),
+        Control::Prompt { message, default } => (
+            "prompt",
+            message.as_str(),
+            default.as_str(),
+            none,
+            &[][..],
+            false,
+        ),
+        Control::Select {
+            options,
+            selected,
+            multiple,
+            ..
+        } => ("select", "", "", &options[..], &selected[..], *multiple),
+    };
+    let state = OverlayState {
+        id: c.id.0,
+        kind,
+        message,
+        default,
+        origin: page_origin(url),
+        options: options
+            .iter()
+            .map(|o| OverlayOption {
+                id: o.id,
+                label: &o.label,
+                disabled: o.disabled,
+                group: o.group.as_deref(),
+            })
+            .collect(),
+        selected,
+        multiple,
+    };
+    serde_json::to_string(&state).expect("control serializable")
+}
+
+/// Dónde va la vista de diálogos (píxeles físicos de la ventana).
+/// `content` es el rectángulo de la página; el de un `<select>` es relativo a ella.
+pub fn control_rect(control: &Control, content: Rect, window: PixelSize, scale: f32) -> Rect {
+    let px = |css: f32| (css * scale).round() as i32;
+    let clamp = |v: i32, lo: i32, hi: i32| v.max(lo).min(hi.max(lo));
+    let (w, h, x, y) = match control {
+        Control::Select {
+            rect,
+            options,
+            multiple,
+            ..
+        } => {
+            let groups = {
+                let mut last: Option<&str> = None;
+                let mut n = 0;
+                for o in options {
+                    if o.group.is_some() && o.group.as_deref() != last {
+                        n += 1;
+                    }
+                    last = o.group.as_deref();
+                }
+                n
+            };
+            let mut css =
+                options.len() as f32 * SELECT_ROW_CSS + groups as f32 * SELECT_GROUP_CSS + 10.0;
+            css = css.min(SELECT_MAX_CSS);
+            if *multiple {
+                css += SELECT_FOOTER_CSS;
+            }
+            let h = px(css);
+            let w = (rect.width as i32).max(px(SELECT_MIN_WIDTH_CSS));
+            let x = content.x + rect.x;
+            let below = content.y + rect.y + rect.height as i32;
+            let above = content.y + rect.y - h;
+            // Debajo del <select>; arriba si no cabe y arriba hay sitio.
+            let y = if below + h > window.height as i32 && above >= content.y {
+                above
+            } else {
+                below
+            };
+            (w, h, x, y)
+        }
+        Control::Prompt { .. } => {
+            let w = px(DIALOG_WIDTH_CSS);
+            (
+                w,
+                px(PROMPT_HEIGHT_CSS),
+                content.x + (content.width as i32 - w) / 2,
+                content.y + px(24.0),
+            )
+        }
+        Control::Alert { .. } | Control::Confirm { .. } => {
+            let w = px(DIALOG_WIDTH_CSS);
+            (
+                w,
+                px(DIALOG_HEIGHT_CSS),
+                content.x + (content.width as i32 - w) / 2,
+                content.y + px(24.0),
+            )
+        }
+    };
+    let w = w.min(window.width as i32).max(1);
+    let h = h.min(window.height as i32).max(1);
+    Rect {
+        x: clamp(x, 0, window.width as i32 - w),
+        y: clamp(y, 0, window.height as i32 - h),
+        width: w as u32,
+        height: h as u32,
+    }
 }
 
 /// Lo que la ventana debe hacer después de `process`.
@@ -178,6 +382,15 @@ pub struct BrowserCore<E: WebEngine> {
     last_cursor: Cursor,
     /// Pestañas con URL o título recién cambiados, esperando `TITLE_SETTLE`.
     pending_titles: HashMap<ViewId, Instant>,
+    /// Vista de diálogos y listas (oculta si no hay ninguno).
+    overlay: ViewId,
+    overlay_ready: bool,
+    /// Controles abiertos por las páginas, en orden de llegada.
+    controls: Vec<OpenControl>,
+    /// El control que muestra ahora la vista de diálogos y dónde.
+    shown: Option<(ControlId, Rect)>,
+    /// overlay.html confirmó que dibujó este control.
+    overlay_synced: Option<ControlId>,
 }
 
 impl<E: WebEngine> BrowserCore<E> {
@@ -196,8 +409,22 @@ impl<E: WebEngine> BrowserCore<E> {
         );
         engine.set_scale_factor(scale);
         let (chrome_rect, _) = layout(size, scale);
+        engine.register_internal_resource(
+            OVERLAY_PATH,
+            "text/html; charset=utf-8",
+            OVERLAY_HTML.as_bytes().to_vec(),
+        );
         let chrome = engine
             .create_privileged_view(&format!("{INTERNAL_ORIGIN}{CHROME_PATH}"), chrome_rect)?;
+        let overlay_rect = Rect {
+            x: 0,
+            y: 0,
+            width: (DIALOG_WIDTH_CSS * scale) as u32,
+            height: (DIALOG_HEIGHT_CSS * scale) as u32,
+        };
+        let overlay = engine
+            .create_privileged_view(&format!("{INTERNAL_ORIGIN}{OVERLAY_PATH}"), overlay_rect)?;
+        engine.set_visible(overlay, false);
         let mut core = Self {
             engine,
             chrome,
@@ -216,6 +443,11 @@ impl<E: WebEngine> BrowserCore<E> {
             cursors: HashMap::new(),
             last_cursor: Cursor::Default,
             pending_titles: HashMap::new(),
+            overlay,
+            overlay_ready: false,
+            controls: Vec::new(),
+            shown: None,
+            overlay_synced: None,
         };
         core.open_tab(start)?;
         Ok(core)
@@ -235,6 +467,97 @@ impl<E: WebEngine> BrowserCore<E> {
 
     pub fn chrome_ready(&self) -> bool {
         self.chrome_ready
+    }
+
+    pub fn overlay_view(&self) -> ViewId {
+        self.overlay
+    }
+
+    /// Controles abiertos por las páginas que esperan respuesta.
+    pub fn controls(&self) -> &[OpenControl] {
+        &self.controls
+    }
+
+    /// El control que se ve ahora y su rectángulo en la ventana.
+    pub fn shown_control(&self) -> Option<(ControlId, Rect)> {
+        self.shown
+    }
+
+    /// `true` cuando overlay.html ya dibujó el control que se muestra.
+    pub fn overlay_synced(&self) -> bool {
+        self.shown.is_some() && self.shown.map(|s| s.0) == self.overlay_synced
+    }
+
+    /// Responde el control que se muestra (lo mismo que hacen sus botones).
+    pub fn answer_control(&mut self, response: ControlResponse) {
+        if let Some((id, _)) = self.shown {
+            self.finish_control(id, response);
+        }
+    }
+
+    fn finish_control(&mut self, id: ControlId, response: ControlResponse) {
+        if let Some(i) = self.controls.iter().position(|c| c.id == id) {
+            self.controls.remove(i);
+            self.engine.respond_control(id, response);
+        }
+        self.sync_controls();
+    }
+
+    /// Muestra el primer control de la pestaña activa, o esconde la vista de
+    /// diálogos. Los controles de otras pestañas esperan a que se activen.
+    fn sync_controls(&mut self) {
+        if !self.overlay_ready {
+            return;
+        }
+        let active = self.active_view();
+        let wanted = self
+            .controls
+            .iter()
+            .find(|c| Some(c.view) == active)
+            .cloned();
+        let content = self.content_rect();
+        match wanted {
+            Some(c) => {
+                let rect = control_rect(&c.control, content, self.size, self.scale);
+                if self.shown == Some((c.id, rect)) {
+                    return;
+                }
+                let new_control = self.shown.map(|s| s.0) != Some(c.id);
+                self.shown = Some((c.id, rect));
+                self.engine.set_view_rect(self.overlay, rect);
+                self.engine.set_visible(self.overlay, true);
+                if new_control {
+                    self.overlay_synced = None;
+                    let url = self
+                        .tabs
+                        .tabs()
+                        .iter()
+                        .find(|t| t.view == c.view)
+                        .map(|t| t.url.clone())
+                        .unwrap_or_default();
+                    if matches!(c.control, Control::Select { .. }) {
+                        // Servo cierra la lista si el <select> pierde el foco: la
+                        // página lo conserva y solo las teclas van a la lista.
+                        self.keyboard = KeyboardTarget::Overlay;
+                    } else {
+                        self.set_keyboard(KeyboardTarget::Overlay);
+                    }
+                    let json = overlay_json(&c, &url);
+                    let script = format!("window.nexusOverlay && nexusOverlay.show({json})");
+                    self.engine.evaluate_script(self.overlay, &script);
+                }
+            }
+            None => {
+                if self.shown.take().is_some() {
+                    self.overlay_synced = None;
+                    self.engine.set_visible(self.overlay, false);
+                    if self.keyboard == KeyboardTarget::Overlay {
+                        self.set_keyboard(KeyboardTarget::Content);
+                    }
+                }
+            }
+        }
+        self.dirty = true;
     }
 
     /// `true` cuando la interfaz confirmó que muestra el estado actual.
@@ -282,6 +605,7 @@ impl<E: WebEngine> BrowserCore<E> {
             self.engine.set_visible(view, Some(view) == active);
         }
         self.dirty = true;
+        self.sync_controls();
     }
 
     /// Abre una pestaña nueva con `input` y la activa.
@@ -303,6 +627,8 @@ impl<E: WebEngine> BrowserCore<E> {
             self.engine.close_view(view);
             self.cursors.remove(&view);
             self.pending_titles.remove(&view);
+            // El motor cancela los controles de la vista al cerrarla.
+            self.controls.retain(|c| c.view != view);
             if self.tabs.is_empty() {
                 self.open_tab("")?;
             }
@@ -376,6 +702,9 @@ impl<E: WebEngine> BrowserCore<E> {
         let chrome = self.chrome;
         self.engine
             .set_focus(chrome, target == KeyboardTarget::Chrome);
+        let overlay = self.overlay;
+        self.engine
+            .set_focus(overlay, target == KeyboardTarget::Overlay);
         if let Some(v) = self.active_view() {
             self.engine.set_focus(v, target == KeyboardTarget::Content);
         }
@@ -402,6 +731,7 @@ impl<E: WebEngine> BrowserCore<E> {
         for view in views {
             self.engine.set_view_rect(view, content_rect);
         }
+        self.sync_controls();
     }
 
     /// Envía la entrada a la vista que corresponde. El ratón va a la vista que
@@ -424,7 +754,23 @@ impl<E: WebEngine> BrowserCore<E> {
         // El panel de sugerencias abierto tapa la parte de arriba del contenido.
         let (_, content_rect) = layout(self.size, self.scale);
         let chrome_rect = self.chrome_rect();
+        let shown = self.shown;
         let target = match event.position() {
+            // Un diálogo o lista abierta va encima de todo.
+            Some((x, y)) if shown.is_some_and(|(_, r)| r.contains(x, y)) => {
+                shown.map(|(_, r)| (self.overlay, r, KeyboardTarget::Overlay))
+            }
+            Some((x, y)) if shown.is_some() && content_rect.contains(x, y) => {
+                // Fuera del control, la página no recibe nada. Un clic fuera de
+                // una lista la cierra sin cambiar la opción, como en otros navegadores.
+                let is_select = self.controls.iter().any(|c| {
+                    Some(c.id) == shown.map(|s| s.0) && matches!(c.control, Control::Select { .. })
+                });
+                if is_select && matches!(event, InputEvent::MouseButton { pressed: true, .. }) {
+                    self.answer_control(ControlResponse::Cancel);
+                }
+                None
+            }
             Some((x, y)) if chrome_rect.contains(x, y) => {
                 Some((self.chrome, chrome_rect, KeyboardTarget::Chrome))
             }
@@ -436,6 +782,7 @@ impl<E: WebEngine> BrowserCore<E> {
                 let view = match self.keyboard {
                     KeyboardTarget::Chrome => Some(self.chrome),
                     KeyboardTarget::Content => self.active_view(),
+                    KeyboardTarget::Overlay => Some(self.overlay),
                 };
                 view.map(|v| (v, Rect::default(), self.keyboard))
             }
@@ -456,6 +803,10 @@ impl<E: WebEngine> BrowserCore<E> {
 
     /// Atiende un mensaje de la interfaz. Se ignoran los de otras vistas.
     pub fn handle_message(&mut self, from: ViewId, message: &str) -> Result<()> {
+        if from == self.overlay {
+            self.handle_overlay_message(message);
+            return Ok(());
+        }
         if from != self.chrome {
             return Ok(());
         }
@@ -489,6 +840,29 @@ impl<E: WebEngine> BrowserCore<E> {
             }
         }
         Ok(())
+    }
+
+    fn handle_overlay_message(&mut self, message: &str) {
+        let Ok(message) = serde_json::from_str::<OverlayMessage>(message) else {
+            return;
+        };
+        let current = self.shown.map(|s| s.0);
+        match message {
+            // Solo vale la respuesta al control que se está mostrando.
+            OverlayMessage::Answer {
+                id,
+                ok,
+                text,
+                selected,
+            } if current == Some(ControlId(id)) => {
+                let response = OverlayMessage::response(ok, text, selected);
+                self.finish_control(ControlId(id), response);
+            }
+            OverlayMessage::Shown { id } if current == Some(ControlId(id)) => {
+                self.overlay_synced = Some(ControlId(id));
+            }
+            _ => {}
+        }
     }
 
     /// Guarda (URL, título) de las pestañas que llevan `TITLE_SETTLE` sin cambios.
@@ -572,6 +946,14 @@ impl<E: WebEngine> BrowserCore<E> {
                     tab.loading = false;
                 }
             }
+            EngineEvent::ControlShown { view, id, control } => {
+                self.controls.push(OpenControl { view, id, control });
+                self.sync_controls();
+            }
+            EngineEvent::ControlHidden { id, .. } => {
+                self.controls.retain(|c| c.id != id);
+                self.sync_controls();
+            }
             EngineEvent::FrameReady { .. }
             | EngineEvent::Message { .. }
             | EngineEvent::CursorChanged { .. } => return,
@@ -606,6 +988,10 @@ impl<E: WebEngine> BrowserCore<E> {
                 EngineEvent::LoadFinished { view } if view == self.chrome => {
                     self.chrome_ready = true;
                     self.dirty = true;
+                }
+                EngineEvent::LoadFinished { view } if view == self.overlay => {
+                    self.overlay_ready = true;
+                    self.sync_controls();
                 }
                 e => self.on_tab_event(e),
             }
@@ -673,6 +1059,108 @@ impl<E: WebEngine> BrowserCore<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origen_de_los_dialogos() {
+        assert_eq!(page_origin("https://ejemplo.com/a?b#c"), "ejemplo.com");
+        assert_eq!(
+            page_origin("http://u:p@ejemplo.com:8080/x"),
+            "ejemplo.com:8080"
+        );
+        assert_eq!(page_origin("file:///tmp/a.html"), "Este archivo");
+        assert_eq!(page_origin("about:blank"), "");
+    }
+
+    #[test]
+    fn posicion_de_dialogos_y_listas() {
+        let window = PixelSize {
+            width: 1000,
+            height: 700,
+        };
+        let content = Rect {
+            x: 0,
+            y: 84,
+            width: 1000,
+            height: 616,
+        };
+        let alert = Control::Alert {
+            message: "x".into(),
+        };
+        let r = control_rect(&alert, content, window, 1.0);
+        assert_eq!((r.x, r.y, r.width, r.height), (280, 108, 440, 180));
+        // HiDPI: el doble de píxeles físicos.
+        let r2 = control_rect(&alert, content, window, 2.0);
+        assert_eq!((r2.width, r2.height), (880, 360));
+
+        let option = |id, group: Option<&str>| SelectOption {
+            id,
+            label: format!("o{id}"),
+            disabled: false,
+            group: group.map(str::to_string),
+        };
+        let select = |y, options| Control::Select {
+            rect: Rect {
+                x: 20,
+                y,
+                width: 120,
+                height: 30,
+            },
+            options,
+            selected: vec![0],
+            multiple: false,
+        };
+        // Debajo del select, con ancho mínimo; el grupo suma su encabezado.
+        let s = select(
+            20,
+            vec![option(0, None), option(1, Some("g")), option(2, Some("g"))],
+        );
+        let r = control_rect(&s, content, window, 1.0);
+        assert_eq!(
+            (r.x, r.y, r.width, r.height),
+            (20, 134, 180, 3 * 30 + 26 + 10)
+        );
+        // Abajo no cabe: se abre hacia arriba.
+        let s = select(560, (0..5).map(|i| option(i, None)).collect());
+        let r = control_rect(&s, content, window, 1.0);
+        assert_eq!(r.y, 84 + 560 - (5 * 30 + 10));
+        // Muchas opciones: altura máxima (con scroll dentro).
+        let s = select(20, (0..100).map(|i| option(i, None)).collect());
+        assert_eq!(
+            control_rect(&s, content, window, 1.0).height,
+            SELECT_MAX_CSS as u32
+        );
+    }
+
+    #[test]
+    fn respuestas_de_la_vista_de_dialogos() {
+        let parse = |s: &str| serde_json::from_str::<OverlayMessage>(s).unwrap();
+        let answer = |s: &str| match parse(s) {
+            OverlayMessage::Answer {
+                ok, text, selected, ..
+            } => OverlayMessage::response(ok, text, selected),
+            m => panic!("{m:?}"),
+        };
+        assert_eq!(
+            answer(r#"{"type":"answer","id":1,"ok":true}"#),
+            ControlResponse::Ok
+        );
+        assert_eq!(
+            answer(r#"{"type":"answer","id":1,"ok":false,"text":"x"}"#),
+            ControlResponse::Cancel
+        );
+        assert_eq!(
+            answer(r#"{"type":"answer","id":1,"ok":true,"text":"ñ"}"#),
+            ControlResponse::Text("ñ".into())
+        );
+        assert_eq!(
+            answer(r#"{"type":"answer","id":1,"ok":true,"selected":[2,0]}"#),
+            ControlResponse::Select(vec![2, 0])
+        );
+        assert_eq!(
+            parse(r#"{"type":"shown","id":7}"#),
+            OverlayMessage::Shown { id: 7 }
+        );
+    }
 
     #[test]
     fn layout_con_y_sin_hidpi() {

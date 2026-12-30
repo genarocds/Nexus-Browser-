@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><title>Nexus overlay</title>
+<style>
+/* Diálogos de la página (alert/confirm/prompt) y listas de <select>.
+   Esta vista ocupa solo el rectángulo del control: el núcleo la coloca. */
+:root{--bg:#1d2129;--line:#323846;--text:#e7e9ee;--muted:#8a91a0;--accent:#5b8cff;--hover:#2a2f3a;--field:#0b0d11}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);
+  font:14px/1.4 "Inter","Segoe UI",system-ui,-apple-system,sans-serif;user-select:none}
+button{font:inherit;color:inherit;cursor:pointer}
+#dialog,#select{height:100%;border:1px solid var(--line)}
+[hidden]{display:none!important}
+
+/* Diálogo: el texto es de la página, por eso dice de dónde viene. */
+#dialog{display:flex;flex-direction:column;padding:16px 18px 14px;gap:10px}
+#origin{color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#message{flex:1;min-height:0;overflow:auto;white-space:pre-wrap;word-break:break-word;user-select:text}
+#input{height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--field);
+  color:var(--text);font:inherit;outline:0}
+#input:focus{border-color:var(--accent)}
+.buttons{display:flex;justify-content:flex-end;gap:8px}
+.buttons button{min-width:88px;height:32px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:none}
+.buttons button:hover{background:var(--hover)}
+.buttons button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.buttons button:focus-visible{outline:2px solid #9bb8ff;outline-offset:2px}
+
+/* Lista de <select> */
+#select{display:flex;flex-direction:column}
+#options{flex:1;min-height:0;overflow:auto;list-style:none;padding:4px}
+#options li{height:30px;display:flex;align-items:center;gap:8px;padding:0 10px;border-radius:6px;cursor:pointer;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#options li.group{height:26px;color:var(--muted);font-size:12px;font-weight:600;cursor:default}
+#options li.in-group{padding-left:22px}
+#options li.cur{background:var(--hover)}
+#options li.on{color:#9bb8ff}
+#options li.disabled{color:#5d6472;cursor:default}
+.check{width:14px;flex:none;text-align:center}
+#select .buttons{padding:6px 8px;border-top:1px solid var(--line)}
+</style></head>
+<body>
+<div id="dialog" hidden role="dialog" aria-modal="true">
+  <div id="origin"></div>
+  <div id="message"></div>
+  <input id="input" hidden autocomplete="off" spellcheck="false">
+  <div class="buttons">
+    <button id="cancel">Cancelar</button>
+    <button id="ok" class="primary">Aceptar</button>
+  </div>
+</div>
+<div id="select" hidden>
+  <ul id="options" role="listbox"></ul>
+  <div class="buttons" id="multi-buttons"><button id="done" class="primary">Listo</button></div>
+</div>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var cur = null;      // control abierto
+  var chosen = [];     // ids elegidos (select)
+  var focus = -1;      // posición resaltada en `rows`
+  var rows = [];       // opciones elegibles en orden de pantalla
+
+  function send(msg) {
+    fetch('/ipc?m=' + encodeURIComponent(JSON.stringify(msg))).catch(function () {});
+  }
+  function answer(ok, extra) {
+    if (!cur) return;
+    var msg = { type: 'answer', id: cur.id, ok: ok };
+    for (var k in extra || {}) msg[k] = extra[k];
+    cur = null;
+    send(msg);
+  }
+  function accept() {
+    if (!cur) return;
+    if (cur.kind === 'prompt') answer(true, { text: $('input').value });
+    else if (cur.kind === 'select') answer(true, { selected: chosen.slice() });
+    else answer(true);
+  }
+  function cancel() { answer(false); }
+
+  function renderOptions() {
+    var html = '', group = null;
+    rows = [];
+    cur.options.forEach(function (o) {
+      if (o.group !== null && o.group !== group) {
+        html += '<li class="group" role="presentation"></li>';
+      }
+      group = o.group;
+      var on = chosen.indexOf(o.id) >= 0;
+      var cls = (o.group !== null ? 'in-group ' : '') + (on ? 'on ' : '') + (o.disabled ? 'disabled ' : '') +
+        (rows.length === focus && !o.disabled ? 'cur' : '');
+      html += '<li role="option" aria-selected="' + on + '" data-id="' + o.id + '" class="' + cls + '">' +
+        (cur.multiple ? '<span class="check">' + (on ? '✓' : '') + '</span>' : '') + '<span class="t"></span></li>';
+      if (!o.disabled) rows.push(o.id);
+    });
+    $('options').innerHTML = html;
+    // Textos con textContent: vienen de la página.
+    var lis = $('options').children, i = 0;
+    group = null;
+    cur.options.forEach(function (o) {
+      if (o.group !== null && o.group !== group) { lis[i++].textContent = o.group; }
+      group = o.group;
+      lis[i++].querySelector('.t').textContent = o.label;
+    });
+    var c = $('options').querySelector('.cur');
+    if (c && c.scrollIntoView) c.scrollIntoView({ block: 'nearest' });
+  }
+  function pick(id) {
+    if (cur.multiple) {
+      var i = chosen.indexOf(id);
+      if (i >= 0) chosen.splice(i, 1); else chosen.push(id);
+      focus = rows.indexOf(id);
+      renderOptions();
+    } else {
+      chosen = [id];
+      accept();
+    }
+  }
+
+  window.nexusOverlay = {
+    show: function (c) {
+      cur = c;
+      var isSelect = c.kind === 'select';
+      $('dialog').hidden = isSelect;
+      $('select').hidden = !isSelect;
+      if (isSelect) {
+        chosen = c.selected.slice();
+        $('multi-buttons').hidden = !c.multiple;
+        rows = c.options.filter(function (o) { return !o.disabled; }).map(function (o) { return o.id; });
+        focus = Math.max(0, rows.indexOf(chosen[0]));
+        renderOptions();
+      } else {
+        $('origin').textContent = c.origin ? c.origin + ' dice:' : 'Esta página dice:';
+        $('message').textContent = c.message;
+        $('cancel').hidden = c.kind === 'alert';
+        $('input').hidden = c.kind !== 'prompt';
+        if (c.kind === 'prompt') {
+          $('input').value = c.default;
+          $('input').focus();
+          $('input').select();
+        } else {
+          $('ok').focus();
+        }
+      }
+      document.body.dataset.kind = c.kind;
+      requestAnimationFrame(function () { send({ type: 'shown', id: c.id }); });
+    }
+  };
+
+  $('ok').addEventListener('click', accept);
+  $('cancel').addEventListener('click', cancel);
+  $('done').addEventListener('click', accept);
+  $('options').addEventListener('mousedown', function (e) {
+    e.preventDefault();
+    var li = e.target.closest('li[data-id]');
+    if (li && !li.classList.contains('disabled')) pick(+li.dataset.id);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (!cur) return;
+    if (e.key === 'Escape') { e.preventDefault(); cancel(); return; }
+    if (cur.kind !== 'select') {
+      if (e.key === 'Enter') { e.preventDefault(); accept(); }
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      focus = e.key === 'ArrowDown' ? Math.min(focus + 1, rows.length - 1) : Math.max(focus - 1, 0);
+      if (!cur.multiple) chosen = [rows[focus]];
+      renderOptions();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (cur.multiple) accept(); else if (rows.length) { chosen = [rows[focus]]; accept(); }
+    } else if (e.key === ' ' && cur.multiple && rows.length) {
+      e.preventDefault();
+      pick(rows[focus]);
+    }
+  });
+})();
+</script>
+</body></html>

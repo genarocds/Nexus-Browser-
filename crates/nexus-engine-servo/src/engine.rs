@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -10,8 +10,9 @@ use http::header::{HeaderValue, CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderMap, StatusCode};
 use nexus_core::{NexusError, Result};
 use nexus_engine::{
-    ClipboardAction, Cursor, EngineEvent, InputEvent, Modifiers, MouseButton, PixelSize, Rect,
-    ViewId, Waker, WebEngine, INTERNAL_HOST, IPC_PATH,
+    ClipboardAction, Control, ControlId, ControlResponse, Cursor, EngineEvent, InputEvent,
+    Modifiers, MouseButton, PixelSize, Rect, SelectOption, ViewId, Waker, WebEngine, INTERNAL_HOST,
+    IPC_PATH,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use servo::{
@@ -21,6 +22,17 @@ use servo::{
     WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 use url::Url;
+
+/// Script que se inyecta en las páginas (no en la interfaz) para esquivar un
+/// fallo de Servo 0.9: al pulsar un `<select>` sin foco, Servo abre la lista en
+/// el `mousedown` y en seguida el evento `focus` la cierra
+/// (`htmlselectelement.rs`, `handle_event`). Enfocarlo antes, en la fase de
+/// captura, evita ese `focus` tardío.
+pub const SELECT_FOCUS_FIX: &str = "addEventListener('mousedown', function (e) {\
+  if (e.button !== 0 || !e.isTrusted) return;\
+  var t = e.target, s = t && t.closest ? t.closest('select') : null;\
+  if (s && !s.disabled && document.activeElement !== s) s.focus();\
+}, true);";
 
 /// Adapta el `Waker` neutral de Nexus al `EventLoopWaker` de Servo.
 struct ServoWaker(Box<dyn Waker>);
@@ -41,6 +53,86 @@ struct Shared {
     /// Recursos internos: ruta → (tipo MIME, contenido).
     resources: RefCell<HashMap<String, (String, Vec<u8>)>>,
     privileged: RefCell<HashSet<ViewId>>,
+    /// Controles abiertos esperando respuesta. Servo responde solo (cancelar o
+    /// el valor por defecto) cuando se sueltan, así que hay que guardarlos.
+    controls: RefCell<Vec<OpenControl>>,
+    next_control: Cell<u64>,
+}
+
+struct OpenControl {
+    id: ControlId,
+    view: ViewId,
+    servo_id: servo::EmbedderControlId,
+    control: servo::EmbedderControl,
+}
+
+/// Traduce un control de Servo al tipo neutral. `None` para los que Nexus aún
+/// no dibuja (color, archivo, menú contextual, IME, tooltip): al soltarlos,
+/// Servo responde solo con el valor por defecto.
+fn to_control(control: &servo::EmbedderControl) -> Option<Control> {
+    use servo::{EmbedderControl as E, SelectElementOptionOrOptgroup as O, SimpleDialog as D};
+    Some(match control {
+        E::SimpleDialog(D::Alert(d)) => Control::Alert {
+            message: d.message().to_string(),
+        },
+        E::SimpleDialog(D::Confirm(d)) => Control::Confirm {
+            message: d.message().to_string(),
+        },
+        E::SimpleDialog(D::Prompt(d)) => Control::Prompt {
+            message: d.message().to_string(),
+            default: d.current_value().to_string(),
+        },
+        E::SelectElement(s) => {
+            let option = |o: &servo::SelectElementOption, group: Option<&str>| SelectOption {
+                id: o.id,
+                label: o.label.clone(),
+                disabled: o.is_disabled,
+                group: group.map(str::to_string),
+            };
+            let mut options = Vec::new();
+            for item in s.options() {
+                match item {
+                    O::Option(o) => options.push(option(o, None)),
+                    O::Optgroup { label, options: os } => {
+                        options.extend(os.iter().map(|o| option(o, Some(label))));
+                    }
+                }
+            }
+            let p = s.position();
+            Control::Select {
+                rect: Rect {
+                    x: p.min.x,
+                    y: p.min.y,
+                    width: p.width().max(0) as u32,
+                    height: p.height().max(0) as u32,
+                },
+                options,
+                selected: s.selected_options(),
+                multiple: s.allow_select_multiple(),
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Entrega la respuesta a Servo (consume el control).
+fn answer(control: servo::EmbedderControl, response: ControlResponse) {
+    use servo::{EmbedderControl as E, SimpleDialog as D};
+    match (control, response) {
+        (E::SimpleDialog(D::Prompt(mut d)), ControlResponse::Text(t)) => {
+            d.set_current_value(&t);
+            d.confirm();
+        }
+        (E::SimpleDialog(d), ControlResponse::Cancel) => d.dismiss(),
+        (E::SimpleDialog(d), _) => d.confirm(),
+        (E::SelectElement(mut s), ControlResponse::Select(ids)) => {
+            s.select(ids);
+            s.submit();
+        }
+        // Cancelar un <select>: se queda la opción que tenía.
+        (E::SelectElement(s), _) => s.submit(),
+        _ => {}
+    }
 }
 
 /// Recoge los avisos de Servo y los traduce a eventos de Nexus.
@@ -127,6 +219,38 @@ impl WebViewDelegate for Delegate {
             cursor: to_cursor(cursor),
         });
     }
+    fn show_embedder_control(&self, _: WebView, control: servo::EmbedderControl) {
+        let Some(info) = to_control(&control) else {
+            return;
+        };
+        let id = ControlId(self.shared.next_control.get());
+        self.shared.next_control.set(id.0 + 1);
+        self.shared.controls.borrow_mut().push(OpenControl {
+            id,
+            view: self.view,
+            servo_id: control.id(),
+            control,
+        });
+        self.push(EngineEvent::ControlShown {
+            view: self.view,
+            id,
+            control: info,
+        });
+    }
+    fn hide_embedder_control(&self, _: WebView, servo_id: servo::EmbedderControlId) {
+        let removed = {
+            let mut controls = self.shared.controls.borrow_mut();
+            let pos = controls.iter().position(|c| c.servo_id == servo_id);
+            pos.map(|i| controls.remove(i))
+        };
+        if let Some(c) = removed {
+            self.push(EngineEvent::ControlHidden {
+                view: c.view,
+                id: c.id,
+            });
+            // Al soltarlo, Servo recibe la respuesta por defecto (ya no la espera).
+        }
+    }
     fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
         let url = load.request().url.as_url().clone();
         if url.host_str() == Some(INTERNAL_HOST) {
@@ -162,6 +286,8 @@ pub struct ServoEngine {
     shared: Rc<Shared>,
     scale: f32,
     next_id: u64,
+    /// Scripts de usuario de las páginas normales (ver [`SELECT_FOCUS_FIX`]).
+    page_content: Rc<servo::UserContentManager>,
 }
 
 fn physical(size: PixelSize) -> dpi::PhysicalSize<u32> {
@@ -181,7 +307,13 @@ impl ServoEngine {
         let servo = ServoBuilder::default()
             .event_loop_waker(Box::new(ServoWaker(waker)))
             .build();
+        let page_content = Rc::new(servo::UserContentManager::new(&servo));
+        page_content.add_script(Rc::new(servo::UserScript::new(
+            SELECT_FOCUS_FIX.to_string(),
+            None,
+        )));
         Ok(Self {
+            page_content,
             servo,
             surface,
             views: BTreeMap::new(),
@@ -289,7 +421,11 @@ impl ServoEngine {
             }
             Surface::Software(s) => (s.clone(), None),
         };
-        let webview = WebViewBuilder::new(&self.servo, ctx)
+        let mut builder = WebViewBuilder::new(&self.servo, ctx);
+        if !privileged {
+            builder = builder.user_content_manager(self.page_content.clone());
+        }
+        let webview = builder
             .url(url)
             .hidpi_scale_factor(Scale::new(self.scale))
             .delegate(delegate)
@@ -503,6 +639,8 @@ impl WebEngine for ServoEngine {
         // Servo cierra la vista cuando se suelta el último `WebView`.
         self.views.remove(&view);
         self.shared.privileged.borrow_mut().remove(&view);
+        // Los controles abiertos de la vista se cancelan al soltarlos.
+        self.shared.controls.borrow_mut().retain(|c| c.view != view);
     }
 
     fn register_internal_resource(&mut self, path: &str, mime: &str, body: Vec<u8>) {
@@ -612,6 +750,17 @@ impl WebEngine for ServoEngine {
     fn handle_input(&mut self, view: ViewId, event: InputEvent) {
         if let Some(v) = self.views.get(&view) {
             v.webview.notify_input_event(to_servo_input(event));
+        }
+    }
+
+    fn respond_control(&mut self, id: ControlId, response: ControlResponse) {
+        let control = {
+            let mut controls = self.shared.controls.borrow_mut();
+            let pos = controls.iter().position(|c| c.id == id);
+            pos.map(|i| controls.remove(i).control)
+        };
+        if let Some(control) = control {
+            answer(control, response);
         }
     }
 

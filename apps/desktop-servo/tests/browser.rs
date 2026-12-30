@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use nexus_desktop_servo::{layout, BrowserCore, KeyboardTarget, TITLE_SETTLE};
-use nexus_engine::{InputEvent, Modifiers, PixelSize, Waker, WebEngine};
+use nexus_desktop_servo::{control_rect, layout, BrowserCore, KeyboardTarget, TITLE_SETTLE};
+use nexus_engine::{Control, InputEvent, Modifiers, MouseButton, PixelSize, Waker, WebEngine};
 use nexus_engine_servo::ServoEngine;
 use nexus_storage::History;
 
@@ -45,6 +45,36 @@ fn wait(core: &mut Core, what: &str, mut cond: impl FnMut(&Core) -> bool) {
         );
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+fn click(core: &mut Core, x: f32, y: f32) {
+    core.handle_input(InputEvent::MouseMove { x, y });
+    for pressed in [true, false] {
+        core.handle_input(InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed,
+            x,
+            y,
+        });
+        core.process().unwrap();
+    }
+}
+
+/// Ejecuta `script` en la página activa y espera a que la vista de diálogos
+/// muestre el control que abre.
+fn open_control(core: &mut Core, script: &str) -> Control {
+    let view = core.active_view().unwrap();
+    core.engine_mut().evaluate_script(view, script);
+    wait(core, "control dibujado", |c| c.overlay_synced());
+    let (id, _) = core.shown_control().unwrap();
+    let open = core.controls().iter().find(|c| c.id == id).unwrap();
+    open.control.clone()
+}
+
+fn wait_no_control(core: &mut Core) {
+    wait(core, "control cerrado", |c| {
+        c.shown_control().is_none() && c.controls().is_empty()
+    });
 }
 
 fn active_title(core: &Core) -> String {
@@ -229,6 +259,138 @@ fn navegador_completo_con_servo() {
     core.close_tab(first).unwrap();
     assert_eq!(core.tabs().len(), 1);
     assert_ne!(core.active_view(), Some(first_view));
+
+    // --- Diálogos de la página y listas de <select> (overlay.html real) ---
+    // La pestaña vacía recién abierta debe terminar de cargar about:blank antes.
+    let settle = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < settle {
+        core.process().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    core.navigate(&page("controls.html")).unwrap();
+    wait_title(&mut core, "Controles");
+    let (_, content) = layout(size, 1.0);
+    let overlay = core.overlay_view();
+    // confirm(): el diálogo queda centrado sobre la página y recibe el teclado.
+    let control = open_control(
+        &mut core,
+        "setTimeout(() => document.title = 'c:' + confirm('¿Seguro?'), 0)",
+    );
+    assert_eq!(
+        control,
+        Control::Confirm {
+            message: "¿Seguro?".into()
+        }
+    );
+    let rect = core.shown_control().unwrap().1;
+    assert_eq!(rect, control_rect(&control, content, size, 1.0));
+    assert_eq!(core.engine().view_rect(overlay), Some(rect));
+    assert_eq!(core.keyboard_target(), KeyboardTarget::Overlay);
+    // La página bajo el diálogo no recibe clics.
+    click(&mut core, 20.0, 560.0);
+    assert!(
+        core.shown_control().is_some(),
+        "un clic fuera no cierra un confirm"
+    );
+    // Un clic dentro del diálogo llega a overlay.html en sus coordenadas.
+    // (Sin ventana todas las vistas comparten un contexto de dibujo y overlay.html
+    // se maqueta al tamaño de la página, así que sus botones no quedan donde en la
+    // ventana real: aquí se comprueba el enrutado del clic y se acepta con Enter.)
+    core.engine_mut().evaluate_script(
+        overlay,
+        "document.addEventListener('mousedown', \
+         e => document.title = 'md:' + e.clientX + ',' + e.clientY, true)",
+    );
+    for _ in 0..50 {
+        core.process().unwrap();
+    }
+    click(&mut core, rect.x as f32 + 377.0, rect.y as f32 + 149.0);
+    wait(&mut core, "clic dentro del diálogo", |c| {
+        c.engine().page_title(overlay).as_deref() == Some("md:377,149")
+    });
+    assert_eq!(core.keyboard_target(), KeyboardTarget::Overlay);
+    press(&mut core, "Enter", "Enter");
+    wait_title(&mut core, "c:true");
+    wait_no_control(&mut core);
+    assert_eq!(core.keyboard_target(), KeyboardTarget::Content);
+
+    // prompt(): escribir con teclas reales reemplaza el valor por defecto y Enter acepta.
+    let control = open_control(
+        &mut core,
+        "setTimeout(() => document.title = 'p:' + prompt('Nombre', 'Ana'), 0)",
+    );
+    assert_eq!(
+        control,
+        Control::Prompt {
+            message: "Nombre".into(),
+            default: "Ana".into()
+        }
+    );
+    press(&mut core, "B", "KeyB");
+    press(&mut core, "Enter", "Enter");
+    wait_title(&mut core, "p:B");
+    wait_no_control(&mut core);
+
+    // alert(): Escape lo cierra y el script de la página sigue.
+    open_control(
+        &mut core,
+        "setTimeout(() => { alert('hola\\nmundo'); document.title = 'a:ok'; }, 0)",
+    );
+    press(&mut core, "Escape", "Escape");
+    wait_title(&mut core, "a:ok");
+    wait_no_control(&mut core);
+
+    // <select>: un clic en la página lo abre; la lista sale debajo, con su grupo.
+    let select_x = content.x as f32 + 120.0;
+    let select_y = content.y as f32 + 35.0;
+    // Sin foco previo: Servo 0.9 cerraría la lista sola (ver SELECT_FOCUS_FIX).
+    click(&mut core, select_x, select_y);
+    wait(&mut core, "lista del select", |c| c.overlay_synced());
+    let id = core.shown_control().unwrap().0;
+    let control = core
+        .controls()
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap()
+        .control
+        .clone();
+    let Control::Select {
+        rect: select_rect,
+        options,
+        selected,
+        multiple,
+    } = &control
+    else {
+        panic!("se esperaba un select: {control:?}");
+    };
+    assert!(!multiple);
+    assert_eq!(selected, &vec![0]);
+    let labels: Vec<_> = options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(labels, ["Uno", "Dos", "Tres", "Cuatro"]);
+    assert_eq!(options[2].group.as_deref(), Some("Más"));
+    assert!(options[3].disabled);
+    assert_eq!((select_rect.x, select_rect.y), (20, 20));
+    let rect = core.shown_control().unwrap().1;
+    assert_eq!(
+        rect.y,
+        content.y + 50,
+        "la lista va justo debajo del select"
+    );
+    // Flechas + Enter eligen "Tres" (salta el encabezado del grupo).
+    press(&mut core, "ArrowDown", "ArrowDown");
+    press(&mut core, "ArrowDown", "ArrowDown");
+    press(&mut core, "Enter", "Enter");
+    wait_title(&mut core, "sel:Tres");
+    wait_no_control(&mut core);
+    // Un clic fuera de la lista la cierra sin cambiar la opción.
+    click(&mut core, select_x, select_y);
+    wait(&mut core, "lista abierta otra vez", |c| c.overlay_synced());
+    click(&mut core, 600.0, 500.0);
+    wait_no_control(&mut core);
+    for _ in 0..50 {
+        core.process().unwrap();
+    }
+    assert_eq!(active_title(&core), "sel:Tres");
 
     // --- Cambio de tamaño ---
     let new_size = PixelSize {

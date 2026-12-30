@@ -65,6 +65,16 @@ cargo clippy -p nexus-engine-servo -p nexus-desktop-servo \
   `TITLE_SETTLE` (300 ms) sin cambiar. En pruebas, `wait_title` espera ese tiempo (ritmo humano).
   Ver el orden de eventos con `NEXUS_DEBUG_EVENTS=1`. Repetir pruebas intermitentes ~30 veces
   con el binario de `target/debug/deps/browser-*` antes de darlas por buenas.
+- Diálogos y `<select>`: llegan por `show_embedder_control` y se dibujan en la vista
+  privilegiada `overlay.html` (`BrowserCore::sync_controls`, `control_rect`). Guardar el
+  control hasta responder: si se suelta, Servo contesta solo (cancelar / opción actual).
+- Servo 0.9 cierra la lista de un `<select>` sin foco en cuanto lo enfoca el clic. Arreglo:
+  script de usuario `SELECT_FOCUS_FIX` (solo páginas). Con una lista abierta, no quitar el
+  foco del sistema a la página (`set_focus`): también la cierra.
+- Sin ventana, todas las vistas comparten un contexto y overlay.html se maqueta al tamaño de
+  la página: en pruebas, aceptar diálogos con teclas, no con clics en sus botones.
+- Navegar justo al abrir una pestaña nueva puede perderse: la carga inicial de `about:blank`
+  la pisa. En pruebas, esperar ~500 ms antes de navegar una pestaña recién abierta.
 - Copiar/pegar: Servo necesita `InputEvent::EditingAction(ClipboardAction)`; las teclas
   Ctrl+C/V solas no hacen nada. `BrowserCore::handle_input` las convierte.
 - Cursor: sin ventana (`SoftwareRenderingContext`) Servo 0.9 solo informa `Default`; con ventana

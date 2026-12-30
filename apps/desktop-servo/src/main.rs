@@ -279,8 +279,12 @@ impl Browser {
         }
     }
 
+    /// Listo para la captura: todo cargado, o un diálogo de la página ya dibujado
+    /// (un `alert` durante la carga la detiene hasta que se responda).
     fn all_loaded(&self) -> bool {
-        self.core.chrome_synced() && self.core.tabs().tabs().iter().all(|t| !t.loading)
+        let loaded =
+            self.core.tabs().tabs().iter().all(|t| !t.loading) && self.core.controls().is_empty();
+        self.core.chrome_synced() && (loaded || self.core.overlay_synced())
     }
 
     fn redraw(&mut self) -> bool {

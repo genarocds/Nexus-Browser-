@@ -83,6 +83,70 @@ pub enum EngineEvent {
         view: ViewId,
         cursor: Cursor,
     },
+    /// La página abre un control que dibuja el navegador: `alert`, `confirm`,
+    /// `prompt` o la lista de un `<select>`. Hay que responder con
+    /// [`WebEngine::respond_control`]; mientras tanto el script de la página espera.
+    ControlShown {
+        view: ViewId,
+        id: ControlId,
+        control: Control,
+    },
+    /// El motor cerró el control solo (la página navegó, se quitó el `<select>`...).
+    ControlHidden {
+        view: ViewId,
+        id: ControlId,
+    },
+}
+
+/// Identifica un control abierto por una página.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ControlId(pub u64);
+
+/// Una opción de un `<select>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectOption {
+    /// Índice que se devuelve en [`ControlResponse::Select`].
+    pub id: usize,
+    pub label: String,
+    pub disabled: bool,
+    /// Etiqueta del `<optgroup>`, si la opción está en uno.
+    pub group: Option<String>,
+}
+
+/// Controles que la página pide y el navegador dibuja.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Control {
+    Alert {
+        message: String,
+    },
+    Confirm {
+        message: String,
+    },
+    Prompt {
+        message: String,
+        default: String,
+    },
+    Select {
+        /// Dónde está el `<select>`, en píxeles físicos relativos a la vista.
+        rect: Rect,
+        options: Vec<SelectOption>,
+        /// Ids de las opciones elegidas ahora.
+        selected: Vec<usize>,
+        multiple: bool,
+    },
+}
+
+/// Respuesta del usuario a un [`Control`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlResponse {
+    /// Aceptar (`alert`, `confirm`; en `prompt` devuelve el valor por defecto).
+    Ok,
+    /// Cancelar o cerrar sin elegir.
+    Cancel,
+    /// Aceptar un `prompt` con este texto.
+    Text(String),
+    /// Opciones elegidas de un `<select>` (sus `id`).
+    Select(Vec<usize>),
 }
 
 /// Formas de cursor (las mismas que CSS `cursor`).
@@ -257,6 +321,9 @@ pub trait WebEngine {
 
     /// Entrada con coordenadas relativas a la vista.
     fn handle_input(&mut self, view: ViewId, event: InputEvent);
+    /// Responde un control abierto con [`EngineEvent::ControlShown`]. Ignora ids
+    /// que ya no existen.
+    fn respond_control(&mut self, id: ControlId, response: ControlResponse);
     /// Compone las vistas visibles y muestra el cuadro.
     fn present(&mut self);
     /// Deja que el motor procese red, scripts y entrada pendientes.

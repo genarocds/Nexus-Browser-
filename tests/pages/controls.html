@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><title>Controles</title>
+<style>
+body{margin:0;font:16px sans-serif}
+#s{position:absolute;left:20px;top:20px;width:200px;height:30px}
+</style></head>
+<body>
+<select id="s">
+  <option>Uno</option>
+  <option>Dos</option>
+  <optgroup label="Más">
+    <option>Tres</option>
+    <option disabled>Cuatro</option>
+  </optgroup>
+</select>
+<script>
+document.getElementById('s').addEventListener('change', function (e) {
+  document.title = 'sel:' + e.target.value;
+});
+</script>
+</body></html>

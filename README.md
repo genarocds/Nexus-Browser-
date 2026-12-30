@@ -32,8 +32,16 @@ Atajos: `Ctrl+T` pestaña nueva · `Ctrl+W` cerrar · `Ctrl+Tab` / `Ctrl+Shift+T
 `Ctrl+L` barra · `Alt+←` / `Alt+→` · `F5` / `Ctrl+R`.
 
 - **Acentos y ñ**: teclas muertas (´ + a = á) y códigos Alt (Alt+164 = ñ).
+- **Diálogos de las páginas** (`alert`, `confirm`, `prompt`): se dibujan encima de la página
+  sin taparla toda y dicen de dónde viene el texto ("ejemplo.com dice:"). Enter acepta y Escape cancela.
+- **Listas `<select>`**: se abren debajo del control, con grupos (`<optgroup>`), opciones
+  desactivadas, selección múltiple, flechas, Enter y Escape. Un clic fuera las cierra.
 
-Falta todavía: menú contextual, diálogos (`alert`), listas `<select>` e IME de idiomas asiáticos.
+Falta todavía: menú contextual (clic derecho), selector de color y de archivos, e IME de
+idiomas asiáticos.
+
+![Diálogo confirm()](docs/img/servo-dialog-linux.png)
+![Lista select abierta y opción elegida](docs/img/servo-select-linux.png)
 
 ![Sugerencias del historial en la barra](docs/img/servo-suggestions-linux.png)
 

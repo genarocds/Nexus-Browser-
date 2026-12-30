@@ -1,6 +1,6 @@
 # Roadmap
 
-Estado real a 2026-12-19. Servo es el motor obligatorio de producción.
+Estado real a 2026-12-30. Servo es el motor obligatorio de producción.
 
 | # | Fase | Estado |
 |---|---|---|
@@ -14,7 +14,8 @@ Estado real a 2026-12-19. Servo es el motor obligatorio de producción.
 | 6 | Windows | ✅ Windows 11 real (Intel Iris Xe) con WGL; CI sin GPU con ANGLE. Pendiente: medir rendimiento en `--release` y probar ANGLE en el PC |
 | 7a | Sugerencias del historial en la barra, copiar/cortar/pegar, forma del cursor | ✅ Linux (pruebas + ventana real) y Windows (release, segundo PC) |
 | 7b | Acentos y ñ (teclas muertas, códigos Alt) | ✅ Linux (prueba + ventana real). Falta confirmar en Windows |
-| 7c | Menú contextual, diálogos (`alert`/`confirm`), `<select>`, IME asiático | ⏭ Siguiente |
+| 7c | Diálogos (`alert`/`confirm`/`prompt`) y listas `<select>` | ✅ Linux (prueba + ventana real con clic y teclado). Falta confirmar en Windows |
+| 7d | Menú contextual, selector de color y de archivos, IME asiático | ⏭ Siguiente |
 | 8 | Android (JNI + SurfaceView) | Pendiente |
 | 9 | AdBlock EasyList (`load_web_resource`) | Pendiente |
 | 10 | Privacidad (`request_navigation`) | Pendiente |

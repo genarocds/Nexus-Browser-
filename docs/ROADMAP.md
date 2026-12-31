@@ -31,11 +31,15 @@ Medido con `scripts/bench.sh` (mediana de 5 corridas) en una VM de 2 núcleos, 7
 Mesa por software (sin GPU), con páginas locales. Con GPU real y en Windows los números serán
 otros: falta medirlos ahí.
 
-| Caso | Debug: interfaz lista | Debug: todo cargado | Debug: memoria | Release |
-|---|---|---|---|---|
-| Página pequeña, 1 pestaña | 399 ms | 400 ms | 419 MB | compilando |
-| Página grande (2000 párrafos + tabla de 500 filas), 1 pestaña | 402 ms | 2069 ms | 473 MB | compilando |
-| 5 pestañas (3 pequeñas, 2 grandes) | 1673 ms | 3292 ms | 631 MB | compilando |
+| Caso | Debug: interfaz / todo cargado / memoria | Release: interfaz / todo cargado / memoria |
+|---|---|---|
+| Página pequeña, 1 pestaña | 399 ms / 400 ms / 419 MB | 258 ms / 259 ms / 339 MB |
+| Página grande (2000 párrafos + tabla de 500 filas), 1 pestaña | 402 ms / 2069 ms / 473 MB | 268 ms / 359 ms / 392 MB |
+| 5 pestañas (3 pequeñas, 2 grandes) | 1673 ms / 3292 ms / 631 MB | 491 ms / 547 ms / 559 MB |
+
+Release carga la página grande 5,8 veces más rápido y 5 pestañas 6 veces más rápido que debug.
+El binario release pesa 153 MB (sin símbolos de depuración, sin `strip`). Compilar release
+desde cero en esta VM: ~17 min (con dependencias ya compiladas en parte).
 
 Memoria al abrir y cerrar 20 pestañas (prueba automática, debug): +10 a +18 MB en total, sin
 crecimiento por pestaña que indique una fuga.

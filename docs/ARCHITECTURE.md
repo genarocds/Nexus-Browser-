@@ -106,6 +106,17 @@ crates/
 - Pestaña vacía recién abierta: una navegación antes de que termine `about:blank` se guarda y se
   hace al terminar (o tras `FRESH_TAB_TIMEOUT`), porque la carga inicial la pisaba.
 
+## Anclaje de scroll
+
+Servo 0.9 no implementa el anclaje de scroll (`overflow-anchor` solo existe en Gecko) ni la
+carga diferida de imágenes. En páginas con fotos, cada foto que llegaba encima de lo visible
+empujaba el contenido y la página saltaba al hacer scroll. El script de usuario
+`SCROLL_ANCHOR_FIX` (solo páginas) elige como ancla el primer elemento que empieza dentro de la
+pantalla (saltando cabeceras `fixed`/`sticky` e imágenes sin cargar) y, cuando algo cambia de
+alto (`load` de imágenes/vídeos/iframes, `ResizeObserver`, `MutationObserver`), corrige el scroll
+para que el ancla no se mueva. Arriba del todo (`scrollY` = 0) no hace nada. Limitación: no
+respeta `overflow-anchor: none` (Servo no entiende esa propiedad).
+
 ## Seguridad
 
 - `nexus.internal` solo responde a vistas privilegiadas; el resto recibe 403 (también dentro de

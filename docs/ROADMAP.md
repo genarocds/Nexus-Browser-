@@ -17,6 +17,7 @@ Estado real a 2026-12-30. Servo es el motor obligatorio de producción.
 | 7c | Diálogos (`alert`/`confirm`/`prompt`) y listas `<select>` | ✅ Linux (prueba + ventana real con clic y teclado). Falta confirmar en Windows |
 | 7d | Menú contextual, selector de color y de archivos | ✅ Linux (pruebas + ventana real; archivos sin portal se cancela). Falta confirmar en Windows (diálogo nativo) |
 | 7e (MVP-003) | `target=_blank`, `window.open` + bloqueo de emergentes, tooltips, AltGr, navegación en pestaña nueva, volver a la pestaña de origen, seguridad de IPC y navegación, historial sin credenciales y con borrado seguro, `--bench` | ✅ Linux (pruebas automáticas, 30/30 + 10/10). Windows: compila en CI, falta prueba a mano |
+| 7e.1 | Anclaje de scroll: la página ya no salta al cargar fotos (`SCROLL_ANCHOR_FIX`) | ✅ Linux (prueba que reproduce el salto de 2000 px y comprueba 0 px, con cabecera fija). Windows: falta confirmar en el PC donde se vio |
 | 7f (MVP-004) | IME asiático, barra de estado con la URL del enlace, aviso visible de emergente bloqueada, interfaz para borrar historial | ⏭ Siguiente |
 | 8 | Android (JNI + SurfaceView) | Pendiente |
 | 9 | AdBlock EasyList (`load_web_resource`) | Pendiente |

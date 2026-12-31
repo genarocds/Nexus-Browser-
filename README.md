@@ -51,6 +51,8 @@ Atajos: `Ctrl+T` pestaña nueva · `Ctrl+W` cerrar · `Ctrl+Tab` / `Ctrl+Shift+T
   a la que la abrió.
 - **Tooltips**: el texto `title` de páginas y botones de la interfaz (al dejar el ratón quieto
   medio segundo) y el `alt` de las imágenes.
+- **Scroll estable en páginas con fotos**: Servo 0.9 no tiene anclaje de scroll; Nexus lo
+  suple con un script para que lo que estás viendo no salte cuando cargan fotos encima.
 - **Teclado español**: teclas muertas, ñ, códigos Alt y AltGr (`@ # € [ ] { } \ | ~`), que
   nunca disparan atajos.
 

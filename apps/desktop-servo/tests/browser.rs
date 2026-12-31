@@ -777,6 +777,44 @@ fn navegador_completo_con_servo() {
         );
     }
 
+    // --- Fotos que cargan tarde no mueven lo que se está viendo (anclaje de scroll) ---
+    // Servo 0.9 no tiene anclaje de scroll (overflow-anchor solo existe en Gecko):
+    // sin el arreglo, el ancla bajaría 2000 px al llegar las 10 fotos de 200 px.
+    core.navigate(&page("scroll-anchor.html")).unwrap();
+    wait_title(&mut core, "Fotos");
+    let view = core.active_view().unwrap();
+    core.engine_mut().evaluate_script(
+        view,
+        "var m = document.getElementById('marker'); scrollTo(0, m.offsetTop - 50);\
+         setTimeout(medir, 100);",
+    );
+    wait_title(&mut core, "top:50");
+    core.engine_mut()
+        .evaluate_script(view, "cargarFotos(); setTimeout(medir, 600);");
+    wait(&mut core, "medida tras cargar las fotos", |c| {
+        active_title(c).starts_with("top:") && active_title(c) != "top:50"
+            || c.tabs().active().unwrap().title == "top:50" && c.engine().page_title(view).is_some()
+    });
+    let settle = Instant::now() + Duration::from_millis(1200);
+    while Instant::now() < settle {
+        core.process().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    core.engine_mut().evaluate_script(view, "medir()");
+    let settle = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < settle {
+        core.process().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let top: i32 = active_title(&core)
+        .trim_start_matches("top:")
+        .parse()
+        .unwrap_or(i32::MAX);
+    assert!(
+        (top - 50).abs() <= 2,
+        "el ancla se movió: top={top} (esperado 50)"
+    );
+
     // --- Cambio de tamaño ---
     let new_size = PixelSize {
         width: 1100,

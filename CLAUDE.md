@@ -91,6 +91,13 @@ cargo clippy -p nexus-engine-servo -p nexus-desktop-servo \
 - Seguridad: ver "Seguridad" en ARCHITECTURE.md. El mensaje `XDG_RUNTIME_DIR is invalid` en
   las pruebas viene del portapapeles de Servo (arboard buscando Wayland) y es inofensivo.
 - Rendimiento: `nexus-servo --bench` y `scripts/bench.sh debug|release`.
+- Servo 0.9 no tiene anclaje de scroll (`overflow-anchor` es solo Gecko) ni carga diferida de
+  imágenes: al llegar fotos encima de lo visible, la página saltaba. Arreglo: script de usuario
+  `SCROLL_ANCHOR_FIX` (ancla = primer elemento que empieza en pantalla, sin contar cabeceras
+  fijas). Escucha `load` en `document`, no en `window` (ahí no llegan los de los elementos).
+- Si las pruebas de Servo mueren con `Illegal instruction` (SIGILL) en una VM: es Mesa
+  llvmpipe generando AVX-512 que la VM anuncia pero no deja usar (`vmovw` en código JIT), no
+  Nexus. Usar `GALLIUM_DRIVER=softpipe` (más lento, ~85 s la prueba completa).
 - Copiar/pegar: Servo necesita `InputEvent::EditingAction(ClipboardAction)`; las teclas
   Ctrl+C/V solas no hacen nada. `BrowserCore::handle_input` las convierte.
 - Cursor: sin ventana (`SoftwareRenderingContext`) Servo 0.9 solo informa `Default`; con ventana

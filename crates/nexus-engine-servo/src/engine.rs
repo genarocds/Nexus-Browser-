@@ -44,6 +44,80 @@ pub const COLOR_TRACK_FIX: &str = "addEventListener('click', function (e) {\
     window.__nexusColorInput = { el: t, value: t.value };\
 }, true);";
 
+/// Anclaje de scroll (Servo 0.9 no lo tiene: `overflow-anchor` solo existe en
+/// Gecko). Sin él, cuando cargan fotos u otro contenido por encima de lo que se
+/// está viendo, la página salta. Este script recuerda el elemento visible arriba
+/// y, si algo cambia el alto de lo que hay encima, corrige el scroll para que ese
+/// elemento se quede donde estaba, como hacen Chrome y Firefox.
+pub const SCROLL_ANCHOR_FIX: &str = r#"(function () {
+  if (window.__nexusAnchor) return;
+  window.__nexusAnchor = true;
+  var anchor = null, anchorTop = 0, ours = false, pending = false;
+  function usable(e) {
+    if (!e || e === document.documentElement || e === document.body) return false;
+    var r = e.getBoundingClientRect();
+    if (r.height <= 0 || r.height > innerHeight * 2) return false;
+    // Una imagen que aún no llegó cambiará ella misma de alto: no sirve de ancla.
+    return !(e.localName === 'img' && !e.complete);
+  }
+  function fixed(e) {
+    for (; e && e.nodeType === 1; e = e.parentElement) {
+      var p = getComputedStyle(e).position;
+      if (p === 'fixed' || p === 'sticky') return true;
+    }
+    return false;
+  }
+  // Ancla: el primer elemento que empieza dentro de la pantalla (lo que se está
+  // mirando); si no hay, uno que asome desde arriba.
+  function pick() {
+    anchor = null;
+    if (scrollY < 1) return;
+    var x = innerWidth / 2, fallback = null;
+    for (var y = 4; y < innerHeight; y += 24) {
+      // Debajo de cabeceras fijas: esas no se mueven con el scroll.
+      var stack = document.elementsFromPoint ? document.elementsFromPoint(x, y)
+                                             : [document.elementFromPoint(x, y)];
+      var e = null;
+      for (var i = 0; i < stack.length && !e; i++) if (!fixed(stack[i])) e = stack[i];
+      while (e && !usable(e)) e = e.parentElement;
+      if (!e) continue;
+      if (e.getBoundingClientRect().top >= -1) { anchor = e; break; }
+      if (!fallback) fallback = e;
+    }
+    anchor = anchor || fallback;
+    if (anchor) anchorTop = anchor.getBoundingClientRect().top;
+  }
+  function fix() {
+    pending = false;
+    if (!anchor || !anchor.isConnected || scrollY < 1) return pick();
+    var d = anchor.getBoundingClientRect().top - anchorTop;
+    if (Math.abs(d) >= 1) { ours = true; scrollBy(0, d); }
+    anchorTop = anchor.getBoundingClientRect().top;
+  }
+  function later() {
+    if (!pending) { pending = true; requestAnimationFrame(fix); }
+  }
+  var picking = false;
+  addEventListener('scroll', function () {
+    if (ours) { ours = false; return; }
+    // Como mucho una vez por cuadro: buscar el ancla consulta estilos.
+    if (!picking) { picking = true; requestAnimationFrame(function () { picking = false; pick(); }); }
+  }, true);
+  // Lo que suele cambiar el alto: imágenes, vídeos e iframes que terminan de
+  // cargar, y contenido nuevo en la página.
+  // En `document`: los `load` de los elementos no llegan a `window` (lo dice el estándar).
+  document.addEventListener('load', later, true);
+  document.addEventListener('loadedmetadata', later, true);
+  if (window.ResizeObserver) {
+    var ro = new ResizeObserver(later);
+    var watch = function () { if (document.body) ro.observe(document.body); };
+    if (document.body) watch(); else addEventListener('DOMContentLoaded', watch);
+  }
+  if (window.MutationObserver) {
+    new MutationObserver(later).observe(document, { childList: true, subtree: true });
+  }
+})();"#;
+
 /// Se ejecuta en la página tras responder el selector de color.
 pub const COLOR_EVENTS_FIX: &str = "(function () {\
   var s = window.__nexusColorInput; window.__nexusColorInput = null;\
@@ -481,7 +555,7 @@ impl ServoEngine {
             .event_loop_waker(Box::new(ServoWaker(waker)))
             .build();
         let page_content = Rc::new(servo::UserContentManager::new(&servo));
-        for fix in [SELECT_FOCUS_FIX, COLOR_TRACK_FIX] {
+        for fix in [SELECT_FOCUS_FIX, COLOR_TRACK_FIX, SCROLL_ANCHOR_FIX] {
             page_content.add_script(Rc::new(servo::UserScript::new(fix.to_string(), None)));
         }
         Ok(Self {
